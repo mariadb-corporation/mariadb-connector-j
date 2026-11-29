@@ -355,6 +355,46 @@ public class DateTimeCodecTest extends CommonCodecTest {
   }
 
   @Test
+  public void getStringPrecision3() throws SQLException {
+    Statement stmt = sharedConn.createStatement();
+    stmt.execute("DROP TABLE IF EXISTS DateTimeCodecPrecision3");
+    stmt.execute("CREATE TABLE DateTimeCodecPrecision3 (t1 DATETIME(3), t2 TIMESTAMP(3))");
+    try {
+      stmt.execute(
+          "INSERT INTO DateTimeCodecPrecision3 VALUES ('2010-01-12 01:55:12.001', '2010-01-12"
+              + " 01:55:12.001'), ('2010-01-12 01:55:12.029', '2010-01-12 01:55:12.029'),"
+              + " ('2010-01-12 01:55:12.099', '2010-01-12 01:55:12.099'), ('2010-01-12"
+              + " 01:55:12.100', '2010-01-12 01:55:12.100')");
+      getStringPrecision3(sharedConn);
+      getStringPrecision3(sharedConnBinary);
+    } finally {
+      stmt.execute("DROP TABLE IF EXISTS DateTimeCodecPrecision3");
+    }
+  }
+
+  private void getStringPrecision3(Connection con) throws SQLException {
+    java.sql.Statement stmt = con.createStatement();
+    stmt.execute("START TRANSACTION"); // if MAXSCALE ensure using WRITER
+    PreparedStatement prepStmt =
+        con.prepareStatement(
+            "select t1 as t1alias, t2 as t2alias from DateTimeCodecPrecision3 WHERE 1 > ?");
+    prepStmt.closeOnCompletion();
+    prepStmt.setInt(1, 0);
+    ResultSet rs = prepStmt.executeQuery();
+    try {
+      for (String fraction : new String[] {".001", ".029", ".099", ".100"}) {
+        assertTrue(rs.next());
+        assertEquals("2010-01-12 01:55:12" + fraction, rs.getString(1));
+        // TIMESTAMP is converted to the session time zone: only the fraction is stable
+        String timestamp = rs.getString(2);
+        assertEquals(fraction, timestamp.substring(timestamp.indexOf('.')));
+      }
+    } finally {
+      con.commit();
+    }
+  }
+
+  @Test
   public void getNString() throws SQLException {
     getNString(get());
   }

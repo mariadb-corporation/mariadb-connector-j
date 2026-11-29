@@ -170,6 +170,40 @@ public class TimeCodecTest extends CommonCodecTest {
   }
 
   @Test
+  public void getStringPrecision3() throws SQLException {
+    Statement stmt = sharedConn.createStatement();
+    stmt.execute("DROP TABLE IF EXISTS TimeCodecPrecision3");
+    stmt.execute("CREATE TABLE TimeCodecPrecision3 (t1 TIME(3))");
+    try {
+      stmt.execute(
+          "INSERT INTO TimeCodecPrecision3 VALUES ('01:55:12.001'), ('01:55:12.029'),"
+              + " ('01:55:12.099'), ('01:55:12.100')");
+      getStringPrecision3(sharedConn);
+      getStringPrecision3(sharedConnBinary);
+    } finally {
+      stmt.execute("DROP TABLE IF EXISTS TimeCodecPrecision3");
+    }
+  }
+
+  private void getStringPrecision3(Connection con) throws SQLException {
+    java.sql.Statement stmt = con.createStatement();
+    stmt.execute("START TRANSACTION"); // if MAXSCALE ensure using WRITER
+    PreparedStatement prepStmt =
+        con.prepareStatement("select t1 as t1alias from TimeCodecPrecision3 WHERE 1 > ?");
+    prepStmt.closeOnCompletion();
+    prepStmt.setInt(1, 0);
+    ResultSet rs = prepStmt.executeQuery();
+    try {
+      for (String fraction : new String[] {".001", ".029", ".099", ".100"}) {
+        assertTrue(rs.next());
+        assertEquals("01:55:12" + fraction, rs.getString(1));
+      }
+    } finally {
+      con.commit();
+    }
+  }
+
+  @Test
   public void getNString() throws SQLException {
     getNString(get(), true);
   }

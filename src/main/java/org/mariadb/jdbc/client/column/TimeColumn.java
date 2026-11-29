@@ -231,6 +231,7 @@ public class TimeColumn extends ColumnDefinitionPacket implements ColumnDecoder 
       return timeString + "." + padZeros(microseconds, 6);
     }
 
+    for (int i = getDecimals(); i < 6; i++) microseconds /= 10;
     return timeString + "." + padZeros(microseconds, getDecimals());
   }
 
