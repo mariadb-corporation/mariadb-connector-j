@@ -186,17 +186,16 @@ public class TimeCodecTest extends CommonCodecTest {
   }
 
   private void getStringPrecision3(Connection con) throws SQLException {
-    java.sql.Statement stmt = con.createStatement();
-    stmt.execute("START TRANSACTION"); // if MAXSCALE ensure using WRITER
-    PreparedStatement prepStmt =
-        con.prepareStatement("select t1 as t1alias from TimeCodecPrecision3 WHERE 1 > ?");
-    prepStmt.closeOnCompletion();
-    prepStmt.setInt(1, 0);
-    ResultSet rs = prepStmt.executeQuery();
-    try {
-      for (String fraction : new String[] {".001", ".029", ".099", ".100"}) {
-        assertTrue(rs.next());
-        assertEquals("01:55:12" + fraction, rs.getString(1));
+    try (java.sql.Statement stmt = con.createStatement();
+        PreparedStatement prepStmt =
+            con.prepareStatement("select t1 as t1alias from TimeCodecPrecision3 WHERE 1 > ?")) {
+      stmt.execute("START TRANSACTION"); // if MAXSCALE ensure using WRITER
+      prepStmt.setInt(1, 0);
+      try (ResultSet rs = prepStmt.executeQuery()) {
+        for (String fraction : new String[] {".001", ".029", ".099", ".100"}) {
+          assertTrue(rs.next());
+          assertEquals("01:55:12" + fraction, rs.getString(1));
+        }
       }
     } finally {
       con.commit();

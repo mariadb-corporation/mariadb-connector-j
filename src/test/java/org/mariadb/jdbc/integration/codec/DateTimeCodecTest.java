@@ -373,21 +373,20 @@ public class DateTimeCodecTest extends CommonCodecTest {
   }
 
   private void getStringPrecision3(Connection con) throws SQLException {
-    java.sql.Statement stmt = con.createStatement();
-    stmt.execute("START TRANSACTION"); // if MAXSCALE ensure using WRITER
-    PreparedStatement prepStmt =
-        con.prepareStatement(
-            "select t1 as t1alias, t2 as t2alias from DateTimeCodecPrecision3 WHERE 1 > ?");
-    prepStmt.closeOnCompletion();
-    prepStmt.setInt(1, 0);
-    ResultSet rs = prepStmt.executeQuery();
-    try {
-      for (String fraction : new String[] {".001", ".029", ".099", ".100"}) {
-        assertTrue(rs.next());
-        assertEquals("2010-01-12 01:55:12" + fraction, rs.getString(1));
-        // TIMESTAMP is converted to the session time zone: only the fraction is stable
-        String timestamp = rs.getString(2);
-        assertEquals(fraction, timestamp.substring(timestamp.indexOf('.')));
+    try (java.sql.Statement stmt = con.createStatement();
+        PreparedStatement prepStmt =
+            con.prepareStatement(
+                "select t1 as t1alias, t2 as t2alias from DateTimeCodecPrecision3 WHERE 1 > ?")) {
+      stmt.execute("START TRANSACTION"); // if MAXSCALE ensure using WRITER
+      prepStmt.setInt(1, 0);
+      try (ResultSet rs = prepStmt.executeQuery()) {
+        for (String fraction : new String[] {".001", ".029", ".099", ".100"}) {
+          assertTrue(rs.next());
+          assertEquals("2010-01-12 01:55:12" + fraction, rs.getString(1));
+          // TIMESTAMP is converted to the session time zone: only the fraction is stable
+          String timestamp = rs.getString(2);
+          assertEquals(fraction, timestamp.substring(timestamp.indexOf('.')));
+        }
       }
     } finally {
       con.commit();
