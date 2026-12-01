@@ -169,47 +169,52 @@ public class TextRowDecoder implements RowDecoder {
       final byte[] nullBitmap,
       final ColumnDecoder[] metadataList)
       throws SQLException {
-    if (fieldIndex.get() >= newIndex) {
-      fieldIndex.set(0);
-      rowBuf.pos(0);
-    } else {
-      fieldIndex.incrementAndGet();
-    }
+    try {
+      if (fieldIndex.get() >= newIndex) {
+        fieldIndex.set(0);
+        rowBuf.pos(0);
+      } else {
+        fieldIndex.incrementAndGet();
+      }
 
-    while (fieldIndex.get() < newIndex) {
-      rowBuf.skipLengthEncoded();
-      fieldIndex.incrementAndGet();
-    }
+      while (fieldIndex.get() < newIndex) {
+        rowBuf.skipLengthEncoded();
+        fieldIndex.incrementAndGet();
+      }
 
-    byte len = rowBuf.buf[rowBuf.pos++];
-    int fieldLength;
-    switch (len) {
-      case (byte) 251:
-        return NULL_LENGTH;
-      case (byte) 252:
-        fieldLength = rowBuf.readUnsignedShort();
-        break;
-      case (byte) 253:
-        fieldLength = rowBuf.readUnsignedMedium();
-        break;
-      case (byte) 254:
-        long longLength = rowBuf.readLong();
-        if (longLength < 0 || longLength > Integer.MAX_VALUE) {
-          throw new SQLException("Invalid length-encoded field length " + longLength);
-        }
-        fieldLength = (int) longLength;
-        break;
-      default:
-        fieldLength = len & 0xff;
-    }
-    if (fieldLength > rowBuf.readableBytes()) {
+      byte len = rowBuf.buf[rowBuf.pos++];
+      int fieldLength;
+      switch (len) {
+        case (byte) 251:
+          return NULL_LENGTH;
+        case (byte) 252:
+          fieldLength = rowBuf.readUnsignedShort();
+          break;
+        case (byte) 253:
+          fieldLength = rowBuf.readUnsignedMedium();
+          break;
+        case (byte) 254:
+          long longLength = rowBuf.readLong();
+          if (longLength < 0 || longLength > Integer.MAX_VALUE) {
+            throw new SQLException("Invalid length-encoded field length " + longLength);
+          }
+          fieldLength = (int) longLength;
+          break;
+        default:
+          fieldLength = len & 0xff;
+      }
+      if (fieldLength > rowBuf.readableBytes()) {
+        throw new SQLException(
+            "Invalid length-encoded field length "
+                + fieldLength
+                + ": exceeds the "
+                + rowBuf.readableBytes()
+                + " bytes remaining in row packet");
+      }
+      return fieldLength;
+    } catch (IndexOutOfBoundsException e) {
       throw new SQLException(
-          "Invalid length-encoded field length "
-              + fieldLength
-              + ": exceeds the "
-              + rowBuf.readableBytes()
-              + " bytes remaining in row packet");
+          "Malformed row packet: row data ends before column " + (newIndex + 1), e);
     }
-    return fieldLength;
   }
 }
