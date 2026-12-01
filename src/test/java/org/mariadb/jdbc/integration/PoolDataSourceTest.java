@@ -775,9 +775,12 @@ public class PoolDataSourceTest extends Common {
       try {
         assertTrue(conn.isValid(1));
         conn.close();
-        assertFalse(
-            sessionStillExists(threadId, 2000),
-            "dedicated connection session " + threadId + " still exists after close()");
+        // through MaxScale the thread id is the proxy session id, not a server processlist id
+        if (!isMaxscale()) {
+          assertFalse(
+              sessionStillExists(threadId, 2000),
+              "dedicated connection session " + threadId + " still exists after close()");
+        }
         assertTrue(conn.isClosed());
       } finally {
         if (sessionStillExists(threadId, 0)) {
@@ -798,7 +801,10 @@ public class PoolDataSourceTest extends Common {
       long threadId = ((org.mariadb.jdbc.Connection) conn).getThreadId();
       assertTrue(conn.isValid(1));
       conn.close();
-      assertTrue(sessionStillExists(threadId, 0), "pooled session must survive close()");
+      // through MaxScale the thread id is the proxy session id, not a server processlist id
+      if (!isMaxscale()) {
+        assertTrue(sessionStillExists(threadId, 0), "pooled session must survive close()");
+      }
 
       // maxPoolSize=1 : getting a connection again proves the first one was released
       try (Connection conn2 = ds.getConnection()) {
