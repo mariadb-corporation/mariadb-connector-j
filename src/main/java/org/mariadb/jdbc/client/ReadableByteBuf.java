@@ -7,6 +7,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import org.mariadb.jdbc.MariaDbBlob;
 
 /** Packet buffer */
@@ -86,23 +87,46 @@ public final class ReadableByteBuf {
     pos += length;
   }
 
-  public void skipLengthEncoded() {
+  /**
+   * Skip a length-encoded field.
+   *
+   * <p>The length is server-declared: it must fit in what remains of the packet, whatever its
+   * encoding. Skipping past the packet would otherwise end in an unchecked exception on the next
+   * read, and an 8-byte length not fitting an int could move the position backward, the following
+   * fields then being silently read from the wrong bytes.
+   *
+   * @throws SQLException if the declared length exceeds the bytes remaining in the packet
+   */
+  public void skipLengthEncoded() throws SQLException {
     byte len = buf[pos++];
+    long length;
     switch (len) {
       case (byte) 251:
         return;
       case (byte) 252:
-        skip(readUnsignedShort());
-        return;
+        length = readUnsignedShort();
+        break;
       case (byte) 253:
-        skip(readUnsignedMedium());
-        return;
+        length = readUnsignedMedium();
+        break;
       case (byte) 254:
-        skip((int) (4 + readUnsignedInt()));
-        return;
+        length = readLong();
+        break;
       default:
-        pos += len & 0xff;
+        length = len & 0xff;
     }
+    // a negative value is an unsigned 8-byte length above Long.MAX_VALUE
+    if (length < 0 || length > limit - pos) throw invalidSkipLength(length);
+    pos += (int) length;
+  }
+
+  private SQLException invalidSkipLength(long length) {
+    return new SQLException(
+        "Invalid length-encoded field length "
+            + Long.toUnsignedString(length)
+            + ": exceeds the "
+            + (limit - pos)
+            + " bytes remaining in packet");
   }
 
   public MariaDbBlob readBlob(int length) {

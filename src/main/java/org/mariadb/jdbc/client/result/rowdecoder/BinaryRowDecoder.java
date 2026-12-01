@@ -204,7 +204,8 @@ public class BinaryRowDecoder implements RowDecoder {
       final int newIndex,
       final ReadableByteBuf rowBuf,
       final byte[] nullBitmap,
-      final ColumnDecoder[] metadataList) {
+      final ColumnDecoder[] metadataList)
+      throws SQLException {
     while (fi < newIndex) {
       int idx = fi + 2;
       if ((nullBitmap[idx >> 3] & (1 << (idx & 7))) == 0) {
