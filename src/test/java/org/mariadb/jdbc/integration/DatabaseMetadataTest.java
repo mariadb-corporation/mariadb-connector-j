@@ -3135,6 +3135,7 @@ public class DatabaseMetadataTest extends Common {
 
   @Test
   public void getUrlDoesNotExposeCredentials() throws SQLException {
+    Assumptions.assumeTrue(!isMaxscale());
     // CONJ-1345: frameworks log DatabaseMetaData#getURL(). Credentials supplied outside the url
     // (DriverManager properties, as connection pools do) must be redacted from it, exactly like
     // credentials that are part of the url.

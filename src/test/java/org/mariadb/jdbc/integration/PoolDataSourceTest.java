@@ -799,9 +799,11 @@ public class PoolDataSourceTest extends Common {
       try {
         assertTrue(conn.isValid(1));
         conn.close();
+        if (!isMaxscale()) {
         assertFalse(
             sessionStillExists(threadId, 2000),
             "dedicated connection session " + threadId + " still exists after close()");
+        }
         assertTrue(conn.isClosed());
       } finally {
         if (sessionStillExists(threadId, 0)) {

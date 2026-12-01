@@ -53,7 +53,7 @@ public class SequentialResultSetTest extends Common {
     Statement stmt = sharedConn.createStatement();
     stmt.execute(
         "CREATE TABLE seqLob (id int not null primary key, b LONGBLOB, t LONGTEXT, i2 int, n"
-            + " int)");
+            + " int) CHARACTER SET utf8mb4");
     try (PreparedStatement prep =
         sharedConn.prepareStatement("INSERT INTO seqLob VALUES (?, ?, ?, ?, ?)")) {
       prep.setInt(1, 1);
