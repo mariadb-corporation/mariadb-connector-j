@@ -120,6 +120,18 @@ public class Common {
     }
   }
 
+  /**
+   * Indicate if tests are run through MaxScale. The driver doesn't expose the MaxScale version on
+   * this branch, so this relies on the test environment only.
+   *
+   * @return true if tests are run through MaxScale
+   */
+  public static boolean isMaxscale() {
+    String maxscaleTag = System.getenv("MAXSCALE_VERSION");
+    return (maxscaleTag != null && maxscaleTag.length() > 0)
+        || "maxscale".equals(System.getenv("srv"));
+  }
+
   public static boolean isMariaDBServer() {
     return sharedConn.getContext().getVersion().isMariaDBServer();
   }
