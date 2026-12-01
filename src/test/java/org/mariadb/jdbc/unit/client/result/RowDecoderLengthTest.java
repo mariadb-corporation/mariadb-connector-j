@@ -88,6 +88,96 @@ public class RowDecoderLengthTest {
         () -> new TextRowDecoder().setPosition(0, new MutableInt(), 1, buf3, new byte[0], META));
   }
 
+  private static final ColumnDecoder[] META2 = {
+    ColumnDecoder.create("db", "c1", DataType.VARCHAR, 0),
+    ColumnDecoder.create("db", "c2", DataType.VARCHAR, 0)
+  };
+
+  // first field of a two-column row, followed by a valid second field (1, 'x'): the declared
+  // length of the first field doesn't fit in the row
+  private static final byte[][] MALFORMED_SKIPPED_FIELDS = {
+    // 8-byte form, 0xFFFFFFFC: "4 + length" used to wrap to 0, second field read as empty
+    {(byte) 254, -4, -1, -1, -1, 0, 0, 0, 0},
+    // 8-byte form, 0xFFFFFFF0: used to move the position backward
+    {(byte) 254, -16, -1, -1, -1, 0, 0, 0, 0},
+    // 8-byte form, 0x7FFFFFFC: "4 + length" used to wrap to a negative int
+    {(byte) 254, -4, -1, -1, 127, 0, 0, 0, 0},
+    // 8-byte form, 2^32: high bytes used to be ignored
+    {(byte) 254, 0, 0, 0, 0, 1, 0, 0, 0},
+    // 8-byte form, high bit set
+    {(byte) 254, 0, 0, 0, 0, 0, 0, 0, -128},
+    // 8-byte form fitting an int, 3-byte, 2-byte and 1-byte forms: beyond the row
+    {(byte) 254, 16, 0, 0, 0, 0, 0, 0, 0},
+    {(byte) 253, -1, -1, -1},
+    {(byte) 252, -1, -1},
+    {(byte) 200}
+  };
+
+  private static byte[] twoFieldRow(int headerLength, byte[] firstField) {
+    byte[] row = new byte[headerLength + firstField.length + 2];
+    System.arraycopy(firstField, 0, row, headerLength, firstField.length);
+    row[row.length - 2] = 1;
+    row[row.length - 1] = 'x';
+    return row;
+  }
+
+  @Test
+  public void textSkippedFieldLengthExceedingRowPacketRejected() throws SQLException {
+    for (byte[] firstField : MALFORMED_SKIPPED_FIELDS) {
+      byte[] row = twoFieldRow(0, firstField);
+      ReadableByteBuf buf = new ReadableByteBuf(row, row.length);
+      assertThrows(
+          SQLException.class,
+          () ->
+              new TextRowDecoder().setPosition(1, new MutableInt(-1), 2, buf, new byte[0], META2));
+    }
+
+    // valid skipped fields, in each encoding
+    for (byte[] firstField :
+        new byte[][] {
+          {1, 'a'},
+          {(byte) 251},
+          {(byte) 252, 1, 0, 'a'},
+          {(byte) 253, 1, 0, 0, 'a'},
+          {(byte) 254, 1, 0, 0, 0, 0, 0, 0, 0, 'a'}
+        }) {
+      byte[] row = twoFieldRow(0, firstField);
+      ReadableByteBuf buf = new ReadableByteBuf(row, row.length);
+      assertEquals(
+          1, new TextRowDecoder().setPosition(1, new MutableInt(-1), 2, buf, new byte[0], META2));
+      assertEquals(row.length - 1, buf.pos());
+    }
+  }
+
+  @Test
+  public void binarySkippedFieldLengthExceedingRowPacketRejected() throws SQLException {
+    for (byte[] firstField : MALFORMED_SKIPPED_FIELDS) {
+      // header + null-bitmap(1 byte, no null field)
+      byte[] row = twoFieldRow(2, firstField);
+      ReadableByteBuf buf = new ReadableByteBuf(row, row.length);
+      assertThrows(
+          SQLException.class,
+          () ->
+              new BinaryRowDecoder()
+                  .setPosition(1, new MutableInt(-1), 2, buf, new byte[1], META2));
+    }
+
+    // valid skipped fields, in each encoding
+    for (byte[] firstField :
+        new byte[][] {
+          {1, 'a'},
+          {(byte) 252, 1, 0, 'a'},
+          {(byte) 253, 1, 0, 0, 'a'},
+          {(byte) 254, 1, 0, 0, 0, 0, 0, 0, 0, 'a'}
+        }) {
+      byte[] row = twoFieldRow(2, firstField);
+      ReadableByteBuf buf = new ReadableByteBuf(row, row.length);
+      assertEquals(
+          1, new BinaryRowDecoder().setPosition(1, new MutableInt(-1), 2, buf, new byte[1], META2));
+      assertEquals(row.length - 1, buf.pos());
+    }
+  }
+
   @Test
   public void binaryLengthExceedingRowPacketRejected() {
     byte[] row = {0, 0, (byte) 254, -1, -1, -1, 127, 0, 0, 0, 0, 1, 2};
@@ -110,5 +200,96 @@ public class RowDecoderLengthTest {
         SQLException.class,
         () ->
             new BinaryRowDecoder().setPosition(0, new MutableInt(), 1, buf3, new byte[1], bigint));
+  }
+
+  private static final ColumnDecoder[] META3 = {
+    ColumnDecoder.create("db", "c1", DataType.VARCHAR, 0),
+    ColumnDecoder.create("db", "c2", DataType.VARCHAR, 0),
+    ColumnDecoder.create("db", "c3", DataType.VARCHAR, 0)
+  };
+
+  // rows holding fewer bytes than their three columns need: data ends after the first field, or
+  // in the middle of the length prefix of the second one, in each multi-byte encoding
+  private static final byte[][] TRUNCATED_AFTER_FIRST_FIELD = {
+    {1, 'a'},
+    {1, 'a', (byte) 252, 1},
+    {1, 'a', (byte) 253, 1, 0},
+    {1, 'a', (byte) 254, 1, 0, 0, 0, 0, 0, 0}
+  };
+
+  private static byte[] withHeader(int headerLength, byte[] fields) {
+    byte[] row = new byte[headerLength + fields.length];
+    System.arraycopy(fields, 0, row, headerLength, fields.length);
+    return row;
+  }
+
+  @Test
+  public void textTruncatedRowRejected() throws SQLException {
+    // no field at all
+    ReadableByteBuf empty = new ReadableByteBuf(new byte[0], 0);
+    assertThrows(
+        SQLException.class,
+        () ->
+            new TextRowDecoder().setPosition(0, new MutableInt(-1), 3, empty, new byte[0], META3));
+
+    for (byte[] row : TRUNCATED_AFTER_FIRST_FIELD) {
+      // index 1: the asked field is the truncated one, index 2: it is a skipped one
+      for (int index = 1; index <= 2; index++) {
+        final int idx = index;
+        ReadableByteBuf buf = new ReadableByteBuf(row, row.length);
+        assertThrows(
+            SQLException.class,
+            () ->
+                new TextRowDecoder()
+                    .setPosition(idx, new MutableInt(-1), 3, buf, new byte[0], META3));
+      }
+      // the first field is complete, and remains readable
+      ReadableByteBuf buf = new ReadableByteBuf(row, row.length);
+      assertEquals(
+          1, new TextRowDecoder().setPosition(0, new MutableInt(-1), 3, buf, new byte[0], META3));
+    }
+  }
+
+  @Test
+  public void binaryTruncatedRowRejected() throws SQLException {
+    // row ending before or in the null-bitmap
+    for (byte[] row : new byte[][] {{}, {0}}) {
+      ReadableByteBuf buf = new ReadableByteBuf(row, row.length);
+      assertThrows(
+          SQLException.class,
+          () ->
+              new BinaryRowDecoder()
+                  .setPosition(0, new MutableInt(-1), 3, buf, new byte[1], META3));
+    }
+
+    for (byte[] fields : TRUNCATED_AFTER_FIRST_FIELD) {
+      // header + null-bitmap(1 byte, no null field)
+      byte[] row = withHeader(2, fields);
+      for (int index = 1; index <= 2; index++) {
+        final int idx = index;
+        ReadableByteBuf buf = new ReadableByteBuf(row, row.length);
+        assertThrows(
+            SQLException.class,
+            () ->
+                new BinaryRowDecoder()
+                    .setPosition(idx, new MutableInt(-1), 3, buf, new byte[1], META3));
+      }
+      ReadableByteBuf buf = new ReadableByteBuf(row, row.length);
+      assertEquals(
+          1, new BinaryRowDecoder().setPosition(0, new MutableInt(-1), 3, buf, new byte[1], META3));
+    }
+
+    // skipped fixed-size field truncated: BIGINT needs 8 bytes, row has 3
+    ColumnDecoder[] bigintThenVarchar = {
+      ColumnDecoder.create("db", "c1", DataType.BIGINT, 0),
+      ColumnDecoder.create("db", "c2", DataType.VARCHAR, 0)
+    };
+    byte[] truncated = {0, 0, 1, 2, 3};
+    ReadableByteBuf buf = new ReadableByteBuf(truncated, truncated.length);
+    assertThrows(
+        SQLException.class,
+        () ->
+            new BinaryRowDecoder()
+                .setPosition(1, new MutableInt(-1), 2, buf, new byte[1], bigintThenVarchar));
   }
 }

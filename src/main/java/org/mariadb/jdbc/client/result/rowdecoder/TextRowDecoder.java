@@ -169,40 +169,54 @@ public class TextRowDecoder implements RowDecoder {
       final byte[] nullBitmap,
       final ColumnDecoder[] metadataList)
       throws SQLException {
-    if (fieldIndex.get() >= newIndex) {
-      fieldIndex.set(0);
-      rowBuf.pos(0);
-    } else {
-      fieldIndex.incrementAndGet();
-    }
+    try {
+      if (fieldIndex.get() >= newIndex) {
+        fieldIndex.set(0);
+        rowBuf.pos(0);
+      } else {
+        fieldIndex.incrementAndGet();
+      }
 
-    while (fieldIndex.get() < newIndex) {
-      rowBuf.skipLengthEncoded();
-      fieldIndex.incrementAndGet();
-    }
+      while (fieldIndex.get() < newIndex) {
+        rowBuf.skipLengthEncoded();
+        fieldIndex.incrementAndGet();
+      }
 
-    byte len = rowBuf.buf[rowBuf.pos++];
-    int fieldLength;
-    switch (len) {
-      case (byte) 251:
-        return NULL_LENGTH;
-      case (byte) 252:
-        fieldLength = rowBuf.readUnsignedShort();
-        break;
-      case (byte) 253:
-        fieldLength = rowBuf.readUnsignedMedium();
-        break;
-      case (byte) 254:
-        long longLength = rowBuf.readLong();
-        if (longLength < 0 || longLength > Integer.MAX_VALUE) {
-          throw new SQLException("Invalid length-encoded field length " + longLength);
-        }
-        fieldLength = (int) longLength;
-        break;
-      default:
-        fieldLength = len & 0xff;
+      byte len = rowBuf.buf[rowBuf.pos++];
+      int fieldLength;
+      switch (len) {
+        case (byte) 251:
+          return NULL_LENGTH;
+        case (byte) 252:
+          fieldLength = rowBuf.readUnsignedShort();
+          break;
+        case (byte) 253:
+          fieldLength = rowBuf.readUnsignedMedium();
+          break;
+        case (byte) 254:
+          long longLength = rowBuf.readLong();
+          if (longLength < 0 || longLength > Integer.MAX_VALUE) {
+            throw new SQLException("Invalid length-encoded field length " + longLength);
+          }
+          fieldLength = (int) longLength;
+          break;
+        default:
+          fieldLength = len & 0xff;
+      }
+      return checkFieldLength(fieldLength, rowBuf);
+    } catch (IndexOutOfBoundsException e) {
+      throw truncatedRow(newIndex, e);
     }
-    return checkFieldLength(fieldLength, rowBuf);
+  }
+
+  /**
+   * The row holds fewer bytes than its columns need: a length prefix was read past the end of the
+   * row packet. Row content is server-controlled, so this must not escape as an unchecked
+   * exception.
+   */
+  private static SQLException truncatedRow(int index, IndexOutOfBoundsException cause) {
+    return new SQLException(
+        "Malformed row packet: row data ends before column " + (index + 1), cause);
   }
 
   /**
