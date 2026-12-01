@@ -178,25 +178,39 @@ public class BinaryRowDecoder implements RowDecoder {
       final byte[] nullBitmap,
       final ColumnDecoder[] metadataList)
       throws SQLException {
-    int fi = fieldIndex.get();
-    if (fi < 0 || fi >= newIndex) {
-      // first access on this row, or going backward: restart after the 0x00 header + null-bitmap
-      fi = 0;
-      rowBuf.pos(1);
-      for (int i = 0; i < nullBitmap.length; i++) nullBitmap[i] = rowBuf.readByte();
-    } else {
-      fi++;
+    try {
+      int fi = fieldIndex.get();
+      if (fi < 0 || fi >= newIndex) {
+        // first access on this row, or going backward: restart after the 0x00 header + null-bitmap
+        fi = 0;
+        rowBuf.pos(1);
+        for (int i = 0; i < nullBitmap.length; i++) nullBitmap[i] = rowBuf.readByte();
+      } else {
+        fi++;
+      }
+      if (fi < newIndex) fi = skipTo(fi, newIndex, rowBuf, nullBitmap, metadataList);
+      fieldIndex.set(fi);
+
+      int idx = fi + 2;
+      if ((nullBitmap[idx >> 3] & (1 << (idx & 7))) != 0) return NULL_LENGTH;
+
+      int fieldLength = fixedLength(metadataList[fi].getType());
+      if (fieldLength == 0) fieldLength = readVariableLength(rowBuf);
+      if (fieldLength > rowBuf.readableBytes()) throw invalidLength(fieldLength, rowBuf);
+      return fieldLength;
+    } catch (IndexOutOfBoundsException e) {
+      throw truncatedRow(newIndex, e);
     }
-    if (fi < newIndex) fi = skipTo(fi, newIndex, rowBuf, nullBitmap, metadataList);
-    fieldIndex.set(fi);
+  }
 
-    int idx = fi + 2;
-    if ((nullBitmap[idx >> 3] & (1 << (idx & 7))) != 0) return NULL_LENGTH;
-
-    int fieldLength = fixedLength(metadataList[fi].getType());
-    if (fieldLength == 0) fieldLength = readVariableLength(rowBuf);
-    if (fieldLength > rowBuf.readableBytes()) throw invalidLength(fieldLength, rowBuf);
-    return fieldLength;
+  /**
+   * The row holds fewer bytes than its columns need: the null-bitmap or a length prefix was read
+   * past the end of the row packet. Row content is server-controlled, so this must not escape as an
+   * unchecked exception.
+   */
+  private static SQLException truncatedRow(int index, IndexOutOfBoundsException cause) {
+    return new SQLException(
+        "Malformed row packet: row data ends before column " + (index + 1), cause);
   }
 
   private static int skipTo(
