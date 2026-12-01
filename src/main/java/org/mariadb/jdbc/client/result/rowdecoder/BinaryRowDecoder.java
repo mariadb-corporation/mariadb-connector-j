@@ -175,113 +175,117 @@ public class BinaryRowDecoder implements RowDecoder {
       byte[] nullBitmap,
       ColumnDecoder[] metadataList)
       throws SQLException {
-
-    if (fieldIndex.get() >= newIndex) {
-      fieldIndex.set(0);
-      rowBuf.pos(1);
-      rowBuf.readBytes(nullBitmap);
-    } else {
-      fieldIndex.incrementAndGet();
-      if (fieldIndex.get() == 0) {
-        // skip header + null-bitmap
+    try {
+      if (fieldIndex.get() >= newIndex) {
+        fieldIndex.set(0);
         rowBuf.pos(1);
         rowBuf.readBytes(nullBitmap);
-      }
-    }
-
-    while (fieldIndex.get() < newIndex) {
-      if ((nullBitmap[(fieldIndex.get() + 2) / 8] & (1 << ((fieldIndex.get() + 2) % 8))) == 0) {
-        // skip bytes
-        switch (metadataList[fieldIndex.get()].getType()) {
-          case BIGINT:
-          case DOUBLE:
-            rowBuf.skip(8);
-            break;
-
-          case INTEGER:
-          case MEDIUMINT:
-          case FLOAT:
-            rowBuf.skip(4);
-            break;
-
-          case SMALLINT:
-          case YEAR:
-            rowBuf.skip(2);
-            break;
-
-          case TINYINT:
-            rowBuf.skip(1);
-            break;
-
-          default:
-            rowBuf.skipLengthEncoded();
-            break;
+      } else {
+        fieldIndex.incrementAndGet();
+        if (fieldIndex.get() == 0) {
+          // skip header + null-bitmap
+          rowBuf.pos(1);
+          rowBuf.readBytes(nullBitmap);
         }
       }
-      fieldIndex.incrementAndGet();
-    }
 
-    if ((nullBitmap[(fieldIndex.get() + 2) / 8] & (1 << ((fieldIndex.get() + 2) % 8))) > 0) {
-      return NULL_LENGTH;
-    }
+      while (fieldIndex.get() < newIndex) {
+        if ((nullBitmap[(fieldIndex.get() + 2) / 8] & (1 << ((fieldIndex.get() + 2) % 8))) == 0) {
+          // skip bytes
+          switch (metadataList[fieldIndex.get()].getType()) {
+            case BIGINT:
+            case DOUBLE:
+              rowBuf.skip(8);
+              break;
 
-    // read asked field position and length
-    int fieldLength;
-    switch (metadataList[fieldIndex.get()].getType()) {
-      case BIGINT:
-      case DOUBLE:
-        fieldLength = 8;
-        break;
+            case INTEGER:
+            case MEDIUMINT:
+            case FLOAT:
+              rowBuf.skip(4);
+              break;
 
-      case INTEGER:
-      case MEDIUMINT:
-      case FLOAT:
-        fieldLength = 4;
-        break;
+            case SMALLINT:
+            case YEAR:
+              rowBuf.skip(2);
+              break;
 
-      case SMALLINT:
-      case YEAR:
-        fieldLength = 2;
-        break;
+            case TINYINT:
+              rowBuf.skip(1);
+              break;
 
-      case TINYINT:
-        fieldLength = 1;
-        break;
-
-      default:
-        // field with variable length
-        byte len = rowBuf.readByte();
-        switch (len) {
-          case (byte) 252:
-            // length is encoded on 3 bytes (0xfc header + 2 bytes indicating length)
-            fieldLength = rowBuf.readUnsignedShort();
-            break;
-
-          case (byte) 253:
-            // length is encoded on 4 bytes (0xfd header + 3 bytes indicating length)
-            fieldLength = rowBuf.readUnsignedMedium();
-            break;
-
-          case (byte) 254:
-            // length is encoded on 9 bytes (0xfe header + 8 bytes indicating length)
-            long longLength = rowBuf.readLong();
-            if (longLength < 0 || longLength > Integer.MAX_VALUE) {
-              throw new SQLException("Invalid length-encoded field length " + longLength);
-            }
-            fieldLength = (int) longLength;
-            break;
-          default:
-            fieldLength = len & 0xff;
+            default:
+              rowBuf.skipLengthEncoded();
+              break;
+          }
         }
-    }
-    if (fieldLength > rowBuf.readableBytes()) {
+        fieldIndex.incrementAndGet();
+      }
+
+      if ((nullBitmap[(fieldIndex.get() + 2) / 8] & (1 << ((fieldIndex.get() + 2) % 8))) > 0) {
+        return NULL_LENGTH;
+      }
+
+      // read asked field position and length
+      int fieldLength;
+      switch (metadataList[fieldIndex.get()].getType()) {
+        case BIGINT:
+        case DOUBLE:
+          fieldLength = 8;
+          break;
+
+        case INTEGER:
+        case MEDIUMINT:
+        case FLOAT:
+          fieldLength = 4;
+          break;
+
+        case SMALLINT:
+        case YEAR:
+          fieldLength = 2;
+          break;
+
+        case TINYINT:
+          fieldLength = 1;
+          break;
+
+        default:
+          // field with variable length
+          byte len = rowBuf.readByte();
+          switch (len) {
+            case (byte) 252:
+              // length is encoded on 3 bytes (0xfc header + 2 bytes indicating length)
+              fieldLength = rowBuf.readUnsignedShort();
+              break;
+
+            case (byte) 253:
+              // length is encoded on 4 bytes (0xfd header + 3 bytes indicating length)
+              fieldLength = rowBuf.readUnsignedMedium();
+              break;
+
+            case (byte) 254:
+              // length is encoded on 9 bytes (0xfe header + 8 bytes indicating length)
+              long longLength = rowBuf.readLong();
+              if (longLength < 0 || longLength > Integer.MAX_VALUE) {
+                throw new SQLException("Invalid length-encoded field length " + longLength);
+              }
+              fieldLength = (int) longLength;
+              break;
+            default:
+              fieldLength = len & 0xff;
+          }
+      }
+      if (fieldLength > rowBuf.readableBytes()) {
+        throw new SQLException(
+            "Invalid length-encoded field length "
+                + fieldLength
+                + ": exceeds the "
+                + rowBuf.readableBytes()
+                + " bytes remaining in row packet");
+      }
+      return fieldLength;
+    } catch (IndexOutOfBoundsException e) {
       throw new SQLException(
-          "Invalid length-encoded field length "
-              + fieldLength
-              + ": exceeds the "
-              + rowBuf.readableBytes()
-              + " bytes remaining in row packet");
+          "Malformed row packet: row data ends before column " + (newIndex + 1), e);
     }
-    return fieldLength;
   }
 }

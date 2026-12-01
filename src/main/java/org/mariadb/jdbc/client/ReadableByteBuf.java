@@ -3,6 +3,7 @@
 // Copyright (c) 2015-2026 MariaDB Corporation Ab
 package org.mariadb.jdbc.client;
 
+import java.sql.SQLException;
 import org.mariadb.jdbc.MariaDbBlob;
 
 /** Packet buffer interface */
@@ -55,8 +56,12 @@ public interface ReadableByteBuf {
    */
   void skip(int length);
 
-  /** Skip length encoded value */
-  void skipLengthEncoded();
+  /**
+   * Skip length encoded value
+   *
+   * @throws SQLException if the declared length exceeds the bytes remaining in the packet
+   */
+  void skipLengthEncoded() throws SQLException;
 
   /**
    * Read Blob at current position
