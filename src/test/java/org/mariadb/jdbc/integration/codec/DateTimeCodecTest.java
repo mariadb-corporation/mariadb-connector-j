@@ -40,6 +40,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mariadb.jdbc.Statement;
 import org.mariadb.jdbc.client.result.CompleteResult;
 import org.mariadb.jdbc.integration.Common;
@@ -390,6 +392,98 @@ public class DateTimeCodecTest extends CommonCodecTest {
       }
     } finally {
       con.commit();
+    }
+  }
+
+  /**
+   * For each fractional precision, one row per power of ten of the smallest fraction: 3 decimals
+   * give .001, .010 and .100. Checked with and without oldModeNoPrecisionTimestamp, in text and
+   * binary protocol.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2, 3, 4, 5, 6})
+  public void getStringFraction(int decimals) throws SQLException {
+    String[] fractions = new String[decimals];
+    for (int i = 0; i < decimals; i++) {
+      StringBuilder sb = new StringBuilder(decimals);
+      for (int pos = decimals - 1; pos >= 0; pos--) sb.append(pos == i ? '1' : '0');
+      fractions[i] = sb.toString();
+    }
+    String table = "DateTimeCodecFraction" + decimals;
+    try (Statement stmt = sharedConn.createStatement()) {
+      stmt.execute("DROP TABLE IF EXISTS " + table);
+      stmt.execute(
+          "CREATE TABLE "
+              + table
+              + " (id int not null primary key, t1 DATETIME("
+              + decimals
+              + "), t2 TIMESTAMP("
+              + decimals
+              + ") NULL)");
+      try {
+        for (int i = 0; i < decimals; i++) {
+          String val = "'2010-01-12 01:55:12." + fractions[i] + "'";
+          stmt.execute("INSERT INTO " + table + " VALUES (" + i + ", " + val + ", " + val + ")");
+        }
+        getStringFraction(sharedConn, table, fractions, false);
+        getStringFraction(sharedConnBinary, table, fractions, false);
+        try (Connection con = createCon("&oldModeNoPrecisionTimestamp=true")) {
+          getStringFraction(con, table, fractions, true);
+        }
+        try (Connection con =
+            createCon("&oldModeNoPrecisionTimestamp=true&useServerPrepStmts=true")) {
+          getStringFraction(con, table, fractions, true);
+        }
+      } finally {
+        stmt.execute("DROP TABLE IF EXISTS " + table);
+      }
+    }
+  }
+
+  private void getStringFraction(
+      Connection con, String table, String[] fractions, boolean oldModeNoPrecisionTimestamp)
+      throws SQLException {
+    try (java.sql.Statement stmt = con.createStatement();
+        PreparedStatement prepStmt =
+            con.prepareStatement("select t1, t2 from " + table + " WHERE 1 > ? ORDER BY id")) {
+      stmt.execute("START TRANSACTION"); // if MAXSCALE ensure using WRITER
+      prepStmt.setInt(1, 0);
+      try (ResultSet rs = prepStmt.executeQuery()) {
+        for (String fraction : fractions) {
+          // old mode doesn't keep trailing zeros: .010 is then .01
+          String expected =
+              "." + (oldModeNoPrecisionTimestamp ? fraction.replaceAll("0+$", "") : fraction);
+          assertTrue(rs.next());
+          assertEquals("2010-01-12 01:55:12" + expected, rs.getString(1));
+          // TIMESTAMP is converted to the session time zone: only the fraction is stable
+          String timestamp = rs.getString(2);
+          assertEquals(expected, timestamp.substring(timestamp.indexOf('.')));
+        }
+        assertFalse(rs.next());
+      }
+    } finally {
+      con.commit();
+    }
+  }
+
+  @Test
+  public void getStringUnknownPrecision() throws SQLException {
+    // MariaDB announces decimals 39 (NOT_FIXED_DEC) for FROM_UNIXTIME(double)
+    getStringUnknownPrecision(sharedConn);
+    getStringUnknownPrecision(sharedConnBinary);
+  }
+
+  private void getStringUnknownPrecision(Connection con) throws SQLException {
+    try (PreparedStatement prepStmt =
+        con.prepareStatement("SELECT FROM_UNIXTIME(?), CAST(FROM_UNIXTIME(?) AS CHAR)")) {
+      for (double val : new double[] {1263261312.012, 1263261312}) {
+        prepStmt.setDouble(1, val);
+        prepStmt.setDouble(2, val);
+        try (ResultSet rs = prepStmt.executeQuery()) {
+          assertTrue(rs.next());
+          assertEquals(rs.getString(2), rs.getString(1));
+        }
+      }
     }
   }
 

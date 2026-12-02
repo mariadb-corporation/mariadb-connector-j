@@ -167,18 +167,36 @@ public class TimestampColumn extends ColumnDefinitionPacket implements ColumnDec
         return timestampWithoutMicro
             + oldDecimalFormat.format(((double) modifiedLdt.getNano()) / 1000000000);
       }
-      if (this.decimals == 0) return timestampWithoutMicro;
-      StringBuilder sb =
-          new StringBuilder(timestampWithoutMicro.length() + 7)
-              .append(timestampWithoutMicro)
-              .append('.');
-      return StringUtils.appendZeroPadded(
-              sb, modifiedLdt.getNano() / 1000 / POWERS_OF_10[6 - this.decimals], this.decimals)
-          .toString();
+      return appendFraction(timestampWithoutMicro, modifiedLdt.getNano() / 1000);
     } catch (DateTimeException e) {
       buf.pos(initialPos);
       return buf.readString(length.get());
     }
+  }
+
+  /**
+   * Append fractional seconds, reduced to the column declared precision.
+   *
+   * <p>MariaDB announces decimals 39 (NOT_FIXED_DEC) when precision is unknown, like
+   * FROM_UNIXTIME(double). Server then sends 6 digits, or no fraction at all when it is zero.
+   *
+   * @param timestampWithoutMicro formatted timestamp, without fractional seconds
+   * @param microseconds microseconds
+   * @return timestamp with fractional seconds
+   */
+  private String appendFraction(String timestampWithoutMicro, int microseconds) {
+    int scale = this.decimals;
+    if (scale > 6) {
+      if (microseconds == 0) return timestampWithoutMicro;
+      scale = 6;
+    }
+    if (scale <= 0) return timestampWithoutMicro;
+    StringBuilder sb =
+        new StringBuilder(timestampWithoutMicro.length() + 7)
+            .append(timestampWithoutMicro)
+            .append('.');
+    return StringUtils.appendZeroPadded(sb, microseconds / POWERS_OF_10[6 - scale], scale)
+        .toString();
   }
 
   private String buildZeroDate() {
@@ -214,14 +232,7 @@ public class TimestampColumn extends ColumnDefinitionPacket implements ColumnDec
         return timestampWithoutMicro
             + oldDecimalFormat.format(((double) modifiedLdt.getNano()) / 1000000000);
       }
-      if (this.decimals == 0) return timestampWithoutMicro;
-      StringBuilder sb =
-          new StringBuilder(timestampWithoutMicro.length() + 7)
-              .append(timestampWithoutMicro)
-              .append('.');
-      return StringUtils.appendZeroPadded(
-              sb, modifiedLdt.getNano() / 1000 / POWERS_OF_10[6 - this.decimals], this.decimals)
-          .toString();
+      return appendFraction(timestampWithoutMicro, modifiedLdt.getNano() / 1000);
     } catch (DateTimeException e) {
       buf.pos(initialPos);
       int year = buf.readUnsignedShort();

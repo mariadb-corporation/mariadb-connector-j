@@ -16,6 +16,8 @@ import java.util.TimeZone;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mariadb.jdbc.Statement;
 import org.mariadb.jdbc.integration.Common;
 
@@ -196,6 +198,56 @@ public class TimeCodecTest extends CommonCodecTest {
           assertTrue(rs.next());
           assertEquals("01:55:12" + fraction, rs.getString(1));
         }
+      }
+    } finally {
+      con.commit();
+    }
+  }
+
+  /**
+   * For each fractional precision, one row per power of ten of the smallest fraction: 3 decimals
+   * give .001, .010 and .100, in text and binary protocol.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2, 3, 4, 5, 6})
+  public void getStringFraction(int decimals) throws SQLException {
+    String[] fractions = new String[decimals];
+    for (int i = 0; i < decimals; i++) {
+      StringBuilder sb = new StringBuilder(decimals);
+      for (int pos = decimals - 1; pos >= 0; pos--) sb.append(pos == i ? '1' : '0');
+      fractions[i] = sb.toString();
+    }
+    String table = "TimeCodecFraction" + decimals;
+    try (Statement stmt = sharedConn.createStatement()) {
+      stmt.execute("DROP TABLE IF EXISTS " + table);
+      stmt.execute(
+          "CREATE TABLE " + table + " (id int not null primary key, t1 TIME(" + decimals + "))");
+      try {
+        for (int i = 0; i < decimals; i++) {
+          stmt.execute(
+              "INSERT INTO " + table + " VALUES (" + i + ", '01:55:12." + fractions[i] + "')");
+        }
+        getStringFraction(sharedConn, table, fractions);
+        getStringFraction(sharedConnBinary, table, fractions);
+      } finally {
+        stmt.execute("DROP TABLE IF EXISTS " + table);
+      }
+    }
+  }
+
+  private void getStringFraction(Connection con, String table, String[] fractions)
+      throws SQLException {
+    try (java.sql.Statement stmt = con.createStatement();
+        PreparedStatement prepStmt =
+            con.prepareStatement("select t1 from " + table + " WHERE 1 > ? ORDER BY id")) {
+      stmt.execute("START TRANSACTION"); // if MAXSCALE ensure using WRITER
+      prepStmt.setInt(1, 0);
+      try (ResultSet rs = prepStmt.executeQuery()) {
+        for (String fraction : fractions) {
+          assertTrue(rs.next());
+          assertEquals("01:55:12." + fraction, rs.getString(1));
+        }
+        assertFalse(rs.next());
       }
     } finally {
       con.commit();
