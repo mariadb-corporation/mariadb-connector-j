@@ -172,7 +172,8 @@ public class TimestampColumn extends ColumnDefinitionPacket implements ColumnDec
           new StringBuilder(timestampWithoutMicro.length() + 7)
               .append(timestampWithoutMicro)
               .append('.');
-      return StringUtils.appendZeroPadded(sb, modifiedLdt.getNano() / 1000, this.decimals)
+      return StringUtils.appendZeroPadded(
+              sb, modifiedLdt.getNano() / 1000 / POWERS_OF_10[6 - this.decimals], this.decimals)
           .toString();
     } catch (DateTimeException e) {
       buf.pos(initialPos);
@@ -218,7 +219,8 @@ public class TimestampColumn extends ColumnDefinitionPacket implements ColumnDec
           new StringBuilder(timestampWithoutMicro.length() + 7)
               .append(timestampWithoutMicro)
               .append('.');
-      return StringUtils.appendZeroPadded(sb, modifiedLdt.getNano() / 1000, this.decimals)
+      return StringUtils.appendZeroPadded(
+              sb, modifiedLdt.getNano() / 1000 / POWERS_OF_10[6 - this.decimals], this.decimals)
           .toString();
     } catch (DateTimeException e) {
       buf.pos(initialPos);
