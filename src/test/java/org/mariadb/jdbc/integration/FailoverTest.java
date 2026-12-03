@@ -242,7 +242,10 @@ public class FailoverTest extends Common {
                 + useBulk
                 + "&transactionReplay="
                 + transactionReplay)) {
-      con.setNetworkTimeout(Runnable::run, 500);
+      // only a safety net: the proxy closes the socket, so the failure is detected at once. The
+      // bound must leave room for the COMMIT after replay, which on CI runners with a slow disk
+      // can exceed several hundred milliseconds, and a timeout on a COMMIT cannot be recovered from
+      con.setNetworkTimeout(Runnable::run, 2000);
       long threadId = con.getContext().getThreadId();
       execute(con, transactionReplay, threadId);
       threadId = con.getContext().getThreadId();
