@@ -256,7 +256,10 @@ public class FailoverTest extends Common {
                 + transactionReplay
                 + "&rewriteBatchedStatements="
                 + useRewrite)) {
-      con.setNetworkTimeout(Runnable::run, 800);
+      // only a safety net: the proxy closes the socket, so the failure is detected at once. The
+      // bound must leave room for the COMMIT after replay, which on CI runners with a slow disk
+      // can exceed several hundred milliseconds, and a timeout on a COMMIT cannot be recovered from
+      con.setNetworkTimeout(Runnable::run, 2000);
       Thread.sleep(10);
       long threadId = con.getContext().getThreadId();
       execute(idx, con, transactionReplay, threadId);
@@ -327,7 +330,7 @@ public class FailoverTest extends Common {
               .contains("Driver has reconnect connection after a communications link failure"),
           e.getMessage());
     }
-    con.setNetworkTimeout(Runnable::run, 800);
+    con.setNetworkTimeout(Runnable::run, 2000);
     stmt.execute("TRUNCATE transaction_failover_batch_" + idx);
     stmt.executeUpdate(
         "INSERT INTO transaction_failover_batch_" + idx + " (test) VALUES ('test0')");

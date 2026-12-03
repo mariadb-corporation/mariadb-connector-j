@@ -817,6 +817,8 @@ public class PoolDataSourceTest extends Common {
 
   @Test
   public void closePoolUserConnection() throws SQLException {
+    // maxscale : the connection thread id is the maxscale session id, not a server PROCESSLIST id
+    Assumptions.assumeTrue(!isMaxscale());
     // without credentials, the connection comes from the pool : closing it must release it to the
     // pool, keeping the server session for the next borrower
     try (MariaDbPoolDataSource ds = new MariaDbPoolDataSource(mDefUrl + "&maxPoolSize=1")) {
