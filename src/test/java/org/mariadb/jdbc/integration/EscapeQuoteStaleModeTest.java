@@ -36,7 +36,7 @@ public class EscapeQuoteStaleModeTest extends Common {
     stmt.execute("INSERT INTO quoteModeUsers VALUES (1,'alice','1234'),(2,'bob','5678')");
     stmt.execute("CREATE TABLE quoteModeVault (id INT, secret VARCHAR(64))");
     stmt.execute("INSERT INTO quoteModeVault VALUES (99,'must not leak')");
-    stmt.execute("CREATE TABLE `quote'Mode\\T` (`id'1` INT PRIMARY KEY, val VARCHAR(64))");
+    stmt.execute("CREATE TABLE `quote'mode\\t` (`id'1` INT PRIMARY KEY, val VARCHAR(64))");
   }
 
   @AfterAll
@@ -44,7 +44,7 @@ public class EscapeQuoteStaleModeTest extends Common {
     java.sql.Statement stmt = sharedConn.createStatement();
     stmt.execute("DROP TABLE IF EXISTS quoteModeUsers");
     stmt.execute("DROP TABLE IF EXISTS quoteModeVault");
-    stmt.execute("DROP TABLE IF EXISTS `quote'Mode\\T`");
+    stmt.execute("DROP TABLE IF EXISTS `quote'mode\\t`");
   }
 
   private interface Setter {
@@ -172,14 +172,14 @@ public class EscapeQuoteStaleModeTest extends Common {
         con.createStatement().execute("SET SESSION sql_mode='" + mode + "'");
         DatabaseMetaData meta = con.getMetaData();
 
-        ResultSet rs = meta.getPrimaryKeys(null, null, "quote'Mode\\T");
+        ResultSet rs = meta.getPrimaryKeys(null, null, "quote'mode\\t");
         assertTrue(rs.next(), mode);
         assertEquals("id'1", rs.getString("COLUMN_NAME"));
         assertFalse(rs.next());
 
-        rs = meta.getColumns(null, null, "quote'Mode%", "id'%");
+        rs = meta.getColumns(null, null, "quote'mode%", "id'%");
         assertTrue(rs.next(), mode);
-        assertEquals("quote'Mode\\T", rs.getString("TABLE_NAME"));
+        assertEquals("quote'mode\\t", rs.getString("TABLE_NAME"));
         assertEquals("id'1", rs.getString("COLUMN_NAME"));
         assertFalse(rs.next());
 
