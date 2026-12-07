@@ -415,13 +415,17 @@ public class Writer {
   }
 
   /**
-   * Write a string as the content of a single-quoted literal, escaped as the server lexer expects:
-   * with NO_BACKSLASH_ESCAPES only the quote is doubled; otherwise the quote, the backslash (which
-   * would start an escape sequence) and NUL are backslash-escaped. A double quote needs no escaping
-   * inside a single-quoted literal.
+   * Write a string as the content of a single-quoted literal, escaped as the server lexer expects.
+   *
+   * <p>The quote is always doubled, never backslash-escaped: '' is a quote whatever the session
+   * sql_mode, while \' closes the literal when the server is in NO_BACKSLASH_ESCAPES mode. The mode
+   * known by the connector is the one of the last server answer, and might be stale.
+   *
+   * <p>Without NO_BACKSLASH_ESCAPES, the backslash (which would start an escape sequence) and NUL
+   * are backslash-escaped. A double quote needs no escaping inside a single-quoted literal.
    *
    * @param str string
-   * @param noBackslashEscapes escape method
+   * @param noBackslashEscapes true when backslash is an ordinary character for the server
    * @throws IOException if socket error occur
    */
   public void writeStringEscaped(String str, boolean noBackslashEscapes) throws IOException {
@@ -471,7 +475,9 @@ public class Writer {
       for (;
           charsOffset < charsLength && (currChar = str.charAt(charsOffset)) < 0x80;
           charsOffset++) {
-        if (currChar == BACKSLASH || currChar == QUOTE || currChar == 0) {
+        if (currChar == QUOTE) {
+          buf[pos++] = QUOTE;
+        } else if (currChar == BACKSLASH || currChar == 0) {
           buf[pos++] = BACKSLASH;
         }
         buf[pos++] = (byte) currChar;
@@ -482,11 +488,9 @@ public class Writer {
     while (charsOffset < charsLength) {
       currChar = str.charAt(charsOffset++);
       if (currChar < 0x80) {
-        if (noBackslashEscapes) {
-          if (currChar == QUOTE) {
-            buf[pos++] = QUOTE;
-          }
-        } else if (currChar == BACKSLASH || currChar == QUOTE || currChar == ZERO_BYTE) {
+        if (currChar == QUOTE) {
+          buf[pos++] = QUOTE;
+        } else if (!noBackslashEscapes && (currChar == BACKSLASH || currChar == ZERO_BYTE)) {
           buf[pos++] = BACKSLASH;
         }
         buf[pos++] = (byte) currChar;
@@ -528,11 +532,12 @@ public class Writer {
   }
 
   /**
-   * Write escape bytes to socket.
+   * Write escape bytes to socket. Like for {@link #writeStringEscaped(String, boolean)}, the quote
+   * is doubled whatever the mode.
    *
    * @param bytes bytes
    * @param len len to write
-   * @param noBackslashEscapes escape method
+   * @param noBackslashEscapes true when backslash is an ordinary character for the server
    * @throws IOException if socket error occur
    */
   public void writeBytesEscaped(byte[] bytes, int len, boolean noBackslashEscapes)
@@ -575,7 +580,7 @@ public class Writer {
           } else {
             for (int i = 0; i < len; i++) {
               if (bytes[i] == QUOTE || bytes[i] == BACKSLASH || bytes[i] == ZERO_BYTE) {
-                buf[pos++] = '\\';
+                buf[pos++] = bytes[i] == QUOTE ? QUOTE : BACKSLASH;
                 if (buf.length <= pos) {
                   writeSocket(false);
                 }
@@ -601,7 +606,9 @@ public class Writer {
       }
     } else {
       for (int i = 0; i < len; i++) {
-        if (bytes[i] == QUOTE || bytes[i] == BACKSLASH || bytes[i] == ZERO_BYTE) {
+        if (bytes[i] == QUOTE) {
+          buf[pos++] = QUOTE; // quote is doubled, whatever the mode
+        } else if (bytes[i] == BACKSLASH || bytes[i] == ZERO_BYTE) {
           buf[pos++] = BACKSLASH; // add escape slash
         }
         buf[pos++] = bytes[i];
