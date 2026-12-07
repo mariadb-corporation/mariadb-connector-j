@@ -440,7 +440,7 @@ public class PacketWriter implements Writer {
    * Write string to socket.
    *
    * @param str string
-   * @param noBackslashEscapes escape method
+   * @param noBackslashEscapes true when backslash is an ordinary character for the server
    * @throws IOException if socket error occur
    */
   public void writeStringEscaped(String str, boolean noBackslashEscapes) throws IOException {
@@ -478,7 +478,9 @@ public class PacketWriter implements Writer {
       for (;
           charsOffset < charsLength && (currChar = str.charAt(charsOffset)) < 0x80;
           charsOffset++) {
-        if (currChar == BACKSLASH || currChar == QUOTE || currChar == 0 || currChar == DBL_QUOTE) {
+        if (currChar == QUOTE) {
+          buf[pos++] = QUOTE;
+        } else if (currChar == BACKSLASH || currChar == 0 || currChar == DBL_QUOTE) {
           buf[pos++] = BACKSLASH;
         }
         buf[pos++] = (byte) currChar;
@@ -489,14 +491,10 @@ public class PacketWriter implements Writer {
     while (charsOffset < charsLength) {
       currChar = str.charAt(charsOffset++);
       if (currChar < 0x80) {
-        if (noBackslashEscapes) {
-          if (currChar == QUOTE) {
-            buf[pos++] = QUOTE;
-          }
-        } else if (currChar == BACKSLASH
-            || currChar == QUOTE
-            || currChar == ZERO_BYTE
-            || currChar == DBL_QUOTE) {
+        if (currChar == QUOTE) {
+          buf[pos++] = QUOTE;
+        } else if (!noBackslashEscapes
+            && (currChar == BACKSLASH || currChar == ZERO_BYTE || currChar == DBL_QUOTE)) {
           buf[pos++] = BACKSLASH;
         }
         buf[pos++] = (byte) currChar;
@@ -542,7 +540,7 @@ public class PacketWriter implements Writer {
    *
    * @param bytes bytes
    * @param len len to write
-   * @param noBackslashEscapes escape method
+   * @param noBackslashEscapes true when backslash is an ordinary character for the server
    * @throws IOException if socket error occur
    */
   public void writeBytesEscaped(byte[] bytes, int len, boolean noBackslashEscapes)
@@ -588,7 +586,7 @@ public class PacketWriter implements Writer {
                   || bytes[i] == BACKSLASH
                   || bytes[i] == DBL_QUOTE
                   || bytes[i] == ZERO_BYTE) {
-                buf[pos++] = '\\';
+                buf[pos++] = bytes[i] == QUOTE ? QUOTE : BACKSLASH;
                 if (buf.length <= pos) {
                   writeSocket(false);
                 }
@@ -614,10 +612,9 @@ public class PacketWriter implements Writer {
       }
     } else {
       for (int i = 0; i < len; i++) {
-        if (bytes[i] == QUOTE
-            || bytes[i] == BACKSLASH
-            || bytes[i] == '"'
-            || bytes[i] == ZERO_BYTE) {
+        if (bytes[i] == QUOTE) {
+          buf[pos++] = QUOTE; // quote is doubled, whatever the mode
+        } else if (bytes[i] == BACKSLASH || bytes[i] == DBL_QUOTE || bytes[i] == ZERO_BYTE) {
           buf[pos++] = BACKSLASH; // add escape slash
         }
         buf[pos++] = bytes[i];

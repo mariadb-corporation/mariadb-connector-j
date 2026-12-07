@@ -143,10 +143,11 @@ public class DatabaseMetaData implements java.sql.DatabaseMetaData {
   }
 
   /**
-   * Escape String.
+   * Escape String. The quote is doubled whatever the mode, '' being a quote with and without
+   * NO_BACKSLASH_ESCAPES.
    *
    * @param value value to escape
-   * @param noBackslashEscapes must backslash be escaped
+   * @param noBackslashEscapes true when backslash is an ordinary character for the server
    * @return escaped string.
    */
   public static String escapeString(String value, boolean noBackslashEscapes) {
@@ -155,7 +156,7 @@ public class DatabaseMetaData implements java.sql.DatabaseMetaData {
     }
     return value
         .replace("\\", "\\\\")
-        .replace("'", "\\'")
+        .replace("'", "''")
         .replace("\0", "\\0")
         .replace("\"", "\\\"");
   }
