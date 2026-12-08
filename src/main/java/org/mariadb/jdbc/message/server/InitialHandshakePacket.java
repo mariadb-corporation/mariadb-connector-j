@@ -3,6 +3,7 @@
 // Copyright (c) 2015-2026 MariaDB plc
 package org.mariadb.jdbc.message.server;
 
+import java.util.Arrays;
 import org.mariadb.jdbc.client.ReadableByteBuf;
 import org.mariadb.jdbc.client.ServerVersion;
 import org.mariadb.jdbc.message.ServerMessage;
@@ -90,10 +91,11 @@ public final class InitialHandshakePacket implements ServerMessage {
     short defaultCollation = reader.readUnsignedByte();
     short serverStatus = reader.readShort();
     int serverCapabilities4FirstBytes = serverCapabilities2FirstBytes + (reader.readShort() << 16);
-    int saltLength = 0;
+    // length of the whole authentication plugin data, the 8 bytes already read included
+    int pluginDataLength = -1;
 
     if ((serverCapabilities4FirstBytes & Capabilities.PLUGIN_AUTH) != 0) {
-      saltLength = Math.max(12, reader.readByte() - 9);
+      pluginDataLength = reader.readUnsignedByte();
     } else {
       reader.skip();
     }
@@ -104,20 +106,33 @@ public final class InitialHandshakePacket implements ServerMessage {
     long mariaDbAdditionalCapacities = reader.readInt();
     byte[] seed;
     if ((serverCapabilities4FirstBytes & Capabilities.SECURE_CONNECTION) != 0) {
-      final byte[] seed2;
-      if (saltLength > 0) {
-        if (saltLength > reader.readableBytes()) {
+      byte[] seed2;
+      if (pluginDataLength >= 0) {
+        // The plugin data is not always the 20 bytes scramble followed by a 0x00 of
+        // mysql_native_password: a server proposing another plugin in its handshake (MDEV-12320)
+        // sends that plugin's data, i.e. a 32 bytes nonce without any terminator for parsec or
+        // ed25519. The declared length covers the terminator when there is one, so that nothing
+        // is to be skipped after it. Servers not declaring at least 20 bytes still send the 12
+        // bytes and the terminator.
+        int seed2Length =
+            pluginDataLength >= MIN_SEED_LENGTH ? pluginDataLength - seed1.length : 13;
+        if (seed2Length > reader.readableBytes()) {
           throw new IllegalArgumentException(
               "malformed initial handshake packet: declared seed of "
-                  + saltLength
+                  + seed2Length
                   + " bytes, "
                   + reader.readableBytes()
                   + " remaining in packet");
         }
-        seed2 = new byte[saltLength];
+        seed2 = new byte[seed2Length];
         reader.readBytes(seed2);
+        if (seed2Length == 13 && seed2[12] == 0) {
+          // 20 bytes scramble : the terminator is not part of the seed
+          seed2 = Arrays.copyOf(seed2, 12);
+        }
       } else {
         seed2 = reader.readBytesNullEnd();
+        reader.skip();
       }
       seed = new byte[seed1.length + seed2.length];
       System.arraycopy(seed1, 0, seed, 0, seed1.length);
@@ -135,7 +150,6 @@ public final class InitialHandshakePacket implements ServerMessage {
               + MIN_SEED_LENGTH
               + " expected");
     }
-    reader.skip();
 
     /*
      * check for MariaDB 10.x replication hack , remove fake prefix if needed
@@ -194,12 +208,24 @@ public final class InitialHandshakePacket implements ServerMessage {
   }
 
   /**
-   * Seed for authentication plugin encryption
+   * Authentication data of the plugin the server proposes: the 20 bytes scramble for
+   * mysql_native_password, a 32 bytes nonce for parsec or ed25519.
    *
    * @return seed
    */
   public byte[] getSeed() {
     return seed;
+  }
+
+  /**
+   * Connection scramble: the first 20 bytes of the seed, whatever the plugin the server proposes.
+   * This is what the server keeps as the session scramble, used by mysql_native_password and to
+   * validate a self-signed certificate.
+   *
+   * @return 20 bytes scramble
+   */
+  public byte[] getScramble() {
+    return seed.length > MIN_SEED_LENGTH ? Arrays.copyOf(seed, MIN_SEED_LENGTH) : seed;
   }
 
   /**

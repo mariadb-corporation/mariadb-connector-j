@@ -324,11 +324,8 @@ public class SslTest extends Common {
     Assumptions.assumeTrue(isMariaDBServer() && minVersion(11, 6, 1));
 
     Statement stmt = sharedConn.createStatement();
-    try {
-      stmt.execute("INSTALL SONAME 'auth_parsec'");
-    } catch (SQLException sqle) {
-      Assumptions.assumeTrue(false, "server doesn't have auth_parsec plugin, cancelling test");
-    }
+    Assumptions.assumeTrue(
+        hasParsecPlugin(stmt), "server doesn't have auth_parsec plugin, cancelling test");
     try {
       stmt.execute("drop user if exists verificationParsecAuthPlugin" + getHostSuffix());
     } catch (SQLException e) {
@@ -355,6 +352,28 @@ public class SslTest extends Common {
             "user=verificationParsecAuthPlugin&password=MySup8%rPassw@ord&sslMode=trust",
             sslPort)) {
       assertNotNull(getSslVersion(con));
+    }
+    if (minVersion(13, 3, 0)) {
+      // The server proposes parsec in its handshake once it is the plugin of most connections
+      // (MDEV-12320): the certificate is then validated with the 20 first bytes of the nonce,
+      // answered at once with the key the previous connections derived (MDEV-34846)
+      stmt.execute("FLUSH PRIVILEGES");
+      for (int i = 0; i < 4; i++) {
+        try (Connection con =
+            createCon(
+                "user=verificationParsecAuthPlugin&password=MySup8%rPassw@ord&sslMode=verify-ca",
+                sslPort)) {
+          assertNotNull(getSslVersion(con));
+        }
+      }
+      // a wrong password is not a certificate issue
+      Common.assertThrowsContains(
+          SQLException.class,
+          () ->
+              createCon(
+                  "user=verificationParsecAuthPlugin&password=wrong&sslMode=verify-ca", sslPort),
+          "Access denied");
+      stmt.execute("FLUSH PRIVILEGES");
     }
     stmt.execute("drop user if exists verificationParsecAuthPlugin@'%'");
   }

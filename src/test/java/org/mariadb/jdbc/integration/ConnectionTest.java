@@ -932,11 +932,8 @@ public class ConnectionTest extends Common {
     Assumptions.assumeTrue(!isMaxscale() && isMariaDBServer() && minVersion(10, 6, 1));
     Statement stmt = sharedConn.createStatement();
 
-    try {
-      stmt.execute("INSTALL SONAME 'auth_parsec'");
-    } catch (SQLException sqle) {
-      Assumptions.assumeTrue(false, "server doesn't have auth_parsec plugin, cancelling test");
-    }
+    Assumptions.assumeTrue(
+        hasParsecPlugin(stmt), "server doesn't have auth_parsec plugin, cancelling test");
 
     stmt.execute("drop user IF EXISTS verifParsec" + getHostSuffix());
     stmt.execute("drop user IF EXISTS verifParsec2" + getHostSuffix());
@@ -992,6 +989,124 @@ public class ConnectionTest extends Common {
         "Access denied");
     stmt.execute("drop user IF EXISTS verifParsecEmpty" + getHostSuffix());
     stmt.execute("drop user verifParsecUtf8" + getHostSuffix());
+  }
+
+  /**
+   * A server proposing in its handshake the plugin most accounts use (MDEV-12320) is answered with
+   * that plugin, whatever the plugin of the account then is.
+   */
+  @Test
+  public void authPluginProposedByServer() throws Throwable {
+    Assumptions.assumeTrue(!isMaxscale() && isMariaDBServer() && minVersion(13, 3, 0));
+    Statement stmt = sharedConn.createStatement();
+    Assumptions.assumeTrue(
+        stmt.executeQuery("SHOW GLOBAL STATUS LIKE 'Connection_init_auth'").next(),
+        "server does not choose the plugin of its handshake");
+    boolean ed25519 = true;
+    try {
+      stmt.execute("INSTALL SONAME 'auth_ed25519'");
+    } catch (SQLException sqle) {
+      ed25519 = false;
+    }
+
+    String[] users = {"proposedParsec", "proposedNative", "proposedEd25519"};
+    for (String user : users) stmt.execute("drop user IF EXISTS " + user + getHostSuffix());
+    stmt.execute(
+        "CREATE USER proposedParsec"
+            + getHostSuffix()
+            + " IDENTIFIED VIA parsec USING PASSWORD('heyPassw-!*20oRd')");
+    stmt.execute(
+        "CREATE USER proposedNative"
+            + getHostSuffix()
+            + " IDENTIFIED VIA mysql_native_password USING PASSWORD('heyPassw-!*20oRd')");
+    if (ed25519) {
+      stmt.execute(
+          "CREATE USER proposedEd25519"
+              + getHostSuffix()
+              + " IDENTIFIED VIA ed25519 USING PASSWORD('heyPassw-!*20oRd')");
+    }
+    for (String user : users) {
+      if (ed25519 || !"proposedEd25519".equals(user)) {
+        stmt.execute("GRANT SELECT on `" + database + "`.* to " + user + getHostSuffix());
+      }
+    }
+
+    try {
+      String[][] proposals = {
+        {"proposedParsec", "parsec"},
+        {"proposedEd25519", "ed25519"},
+        {"proposedNative", "mysql_native_password"}
+      };
+      for (String[] proposal : proposals) {
+        if (!ed25519 && "proposedEd25519".equals(proposal[0])) continue;
+
+        // server counters restart: the plugin of the next connections becomes the proposed one
+        stmt.execute("FLUSH PRIVILEGES");
+        for (int i = 0; i < 3; i++) {
+          try (Connection connection =
+              createCon("user=" + proposal[0] + "&password=heyPassw-!*20oRd")) {
+            connection.getCatalog();
+          }
+        }
+        try (Connection connection =
+            createCon("user=" + proposal[0] + "&password=heyPassw-!*20oRd")) {
+          ResultSet rs =
+              connection
+                  .createStatement()
+                  .executeQuery("SHOW GLOBAL STATUS LIKE 'Connection_init_auth'");
+          assertTrue(rs.next());
+          assertEquals(proposal[1], rs.getString(2));
+        }
+
+        // every account connects, whether the proposed plugin is its own or not
+        for (String user : users) {
+          if (!ed25519 && "proposedEd25519".equals(user)) continue;
+          try (Connection connection = createCon("user=" + user + "&password=heyPassw-!*20oRd")) {
+            connection.getCatalog();
+          }
+          assertThrowsContains(
+              SQLException.class,
+              () -> createCon("user=" + user + "&password=heyPassw-!*20oRe"),
+              "Access denied");
+        }
+        // as an account without password, the server requesting its plugin
+        try (Connection connection = createCon()) {
+          connection.getCatalog();
+        }
+      }
+
+      // parsec key is kept from one connection to the next: an account whose password is set
+      // again has another salt, even for the same password, and must still connect
+      stmt.execute("FLUSH PRIVILEGES");
+      for (int i = 0; i < 3; i++) {
+        try (Connection connection = createCon("user=proposedParsec&password=heyPassw-!*20oRd")) {
+          connection.getCatalog();
+        }
+      }
+      stmt.execute(
+          "ALTER USER proposedParsec"
+              + getHostSuffix()
+              + " IDENTIFIED VIA parsec USING PASSWORD('heyPassw-!*20oRd')");
+      for (int i = 0; i < 2; i++) {
+        try (Connection connection = createCon("user=proposedParsec&password=heyPassw-!*20oRd")) {
+          connection.getCatalog();
+        }
+      }
+      stmt.execute(
+          "ALTER USER proposedParsec"
+              + getHostSuffix()
+              + " IDENTIFIED VIA parsec USING PASSWORD('an0ther-Passw!ord')");
+      assertThrowsContains(
+          SQLException.class,
+          () -> createCon("user=proposedParsec&password=heyPassw-!*20oRd"),
+          "Access denied");
+      try (Connection connection = createCon("user=proposedParsec&password=an0ther-Passw!ord")) {
+        connection.getCatalog();
+      }
+    } finally {
+      for (String user : users) stmt.execute("drop user IF EXISTS " + user + getHostSuffix());
+      stmt.execute("FLUSH PRIVILEGES");
+    }
   }
 
   @Test

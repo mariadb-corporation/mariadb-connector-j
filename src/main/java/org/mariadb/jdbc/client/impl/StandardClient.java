@@ -81,6 +81,7 @@ import org.mariadb.jdbc.plugin.Credential;
 import org.mariadb.jdbc.plugin.CredentialPlugin;
 import org.mariadb.jdbc.plugin.TlsSocketPlugin;
 import org.mariadb.jdbc.plugin.authentication.AuthenticationPluginLoader;
+import org.mariadb.jdbc.plugin.authentication.standard.NativePasswordPlugin;
 import org.mariadb.jdbc.plugin.tls.TlsSocketPluginLoader;
 import org.mariadb.jdbc.util.IPUtility;
 import org.mariadb.jdbc.util.Security;
@@ -96,6 +97,8 @@ public class StandardClient implements Client, AutoCloseable {
 
   /** maximum number of authentication switch requests a server may send during connection */
   private static final int MAX_AUTHENTICATION_SWITCH = 10;
+
+  private static final String NATIVE_PASSWORD_PLUGIN = "mysql_native_password";
 
   /** connection exception factory */
   protected final ExceptionFactory exceptionFactory;
@@ -417,7 +420,26 @@ public class StandardClient implements Client, AutoCloseable {
     Credential credential =
         ConnectionHelper.loadCredential(conf.credentialPlugin(), conf, hostAddress);
 
-    AuthenticationPluginFactory authPluginFactory = AuthenticationPluginLoader.get(authType, conf);
+    byte[] seed = handshake.getSeed();
+    AuthenticationPluginFactory authPluginFactory;
+    try {
+      authPluginFactory = AuthenticationPluginLoader.get(authType, conf);
+    } catch (SQLException e) {
+      // The plugin of the server handshake is the one the server expects accounts to use
+      // (MDEV-12320), not a request: when the driver cannot use it, mysql_native_password is
+      // answered if permitted, the server requesting the plugin of the account if it differs.
+      if (NATIVE_PASSWORD_PLUGIN.equals(authType)
+          || !authType.equals(handshake.getAuthenticationPluginType())) {
+        throw e;
+      }
+      try {
+        authPluginFactory = AuthenticationPluginLoader.get(NATIVE_PASSWORD_PLUGIN, conf);
+      } catch (SQLException nativeNotPermitted) {
+        throw e;
+      }
+      authType = NATIVE_PASSWORD_PLUGIN;
+      seed = handshake.getScramble();
+    }
     if (authPluginFactory.requireSecure()
         && !context.hasClientCapability(SSL)
         && !(socket instanceof UnixDomainSocket)) {
@@ -431,8 +453,7 @@ public class StandardClient implements Client, AutoCloseable {
               "08000");
     }
 
-    authPlugin =
-        authPluginFactory.initialize(credential.password(), handshake.getSeed(), conf, hostAddress);
+    authPlugin = authPluginFactory.initialize(credential, seed, conf, hostAddress);
 
     if (certFingerprint != null
         && !unixSocketTransport
@@ -448,11 +469,24 @@ public class StandardClient implements Client, AutoCloseable {
                       + " authentication plugin or provide server certificate to client",
                   authType));
     }
+    // The server proposes the plugin it expects the account to use (MDEV-12320): answering with
+    // that plugin in the handshake response saves an authentication switch. Without password,
+    // the answer stays the one of mysql_native_password, such accounts using it most of the time.
+    byte[] pluginAuthData =
+        credential.password() == null || credential.password().isEmpty()
+            ? null
+            : authPlugin.handshakeResponse(context);
+    if (pluginAuthData == null && !"mysql_clear_password".equals(authType)) {
+      // answer is the one of mysql_native_password: this is then the plugin the server
+      // certificate is validated with, unless the server requests another plugin
+      authPlugin = new NativePasswordPlugin(credential.password(), handshake.getScramble());
+    }
+
     writer.permitTrace(false);
-    sendHandshakeResponse(handshake, clientCapabilities, credential, authType);
+    sendHandshakeResponse(handshake, clientCapabilities, credential, authType, pluginAuthData);
     writer.flush();
 
-    authenticationHandler(credential, hostAddress);
+    authenticationHandler(credential, hostAddress, pluginAuthData != null);
   }
 
   private String determineAuthType(InitialHandshakePacket handshake) {
@@ -501,12 +535,14 @@ public class StandardClient implements Client, AutoCloseable {
       InitialHandshakePacket handshake,
       long clientCapabilities,
       Credential credential,
-      String authType)
+      String authType,
+      byte[] pluginAuthData)
       throws IOException {
     new HandshakeResponse(
             credential,
             authType,
             context.getSeed(),
+            pluginAuthData,
             conf,
             hostAddress.host,
             clientCapabilities,
@@ -535,6 +571,20 @@ public class StandardClient implements Client, AutoCloseable {
    * @throws SQLException if any other kind of issue occurs
    */
   public void authenticationHandler(Credential credential, HostAddress hostAddress)
+      throws IOException, SQLException {
+    authenticationHandler(credential, hostAddress, false);
+  }
+
+  /**
+   * @param credential credential
+   * @param hostAddress host address
+   * @param pluginInHandshake true if the current authentication plugin has answered in the
+   *     handshake response: the server may then continue the exchange with plugin data
+   * @throws IOException if any socket error occurs
+   * @throws SQLException if any other kind of issue occurs
+   */
+  private void authenticationHandler(
+      Credential credential, HostAddress hostAddress, boolean pluginInHandshake)
       throws IOException, SQLException {
 
     writer.permitTrace(false);
@@ -577,6 +627,7 @@ public class StandardClient implements Client, AutoCloseable {
                     "08000");
           }
 
+          pluginInHandshake = false;
           AuthSwitchPacket authSwitchPacket = AuthSwitchPacket.decode(buf);
           AuthenticationPluginFactory authPluginFactory =
               AuthenticationPluginLoader.get(authSwitchPacket.getPlugin(), conf);
@@ -594,7 +645,7 @@ public class StandardClient implements Client, AutoCloseable {
           }
           authPlugin =
               authPluginFactory.initialize(
-                  credential.password(), authSwitchPacket.getSeed(), conf, hostAddress);
+                  credential, authSwitchPacket.getSeed(), conf, hostAddress);
 
           if (certFingerprint != null
               && !unixSocketTransport
@@ -666,11 +717,20 @@ public class StandardClient implements Client, AutoCloseable {
           break authentication_loop;
 
         default:
-          throw context
-              .getExceptionFactory()
-              .create(
-                  "unexpected data during authentication (header=" + (buf.getUnsignedByte()),
-                  "08000");
+          // *************************************************************************************
+          // plugin data: only expected once, as the server answer to a plugin that began the
+          // authentication in the handshake response (i.e. parsec ext-salt)
+          // *************************************************************************************
+          if (!pluginInHandshake) {
+            throw context
+                .getExceptionFactory()
+                .create(
+                    "unexpected data during authentication (header=" + (buf.getUnsignedByte()),
+                    "08000");
+          }
+          pluginInHandshake = false;
+          buf = authPlugin.processHandshakeData(buf, writer, reader, context);
+          break;
       }
     }
     writer.permitTrace(true);
@@ -687,6 +747,8 @@ public class StandardClient implements Client, AutoCloseable {
       assert (validationHash[0] == 0x01); // SHA256 encryption
 
       byte[] hash = authPlugin.hash(credential);
+      // authentication did not involve the password: nothing proves the server knows it
+      if (hash == null) return false;
 
       final MessageDigest messageDigest = MessageDigest.getInstance("SHA-256");
       messageDigest.update(hash);

@@ -96,7 +96,7 @@ public class BaseContext implements Context {
     this.connectionCloser = connectionCloser;
     this.hostAddress = hostAddress;
     this.threadId = handshake.getThreadId();
-    this.seed = handshake.getSeed();
+    this.seed = handshake.getScramble();
     this.serverCapabilities = handshake.getCapabilities();
     this.serverStatus = handshake.getServerStatus();
     this.version = handshake.getVersion();

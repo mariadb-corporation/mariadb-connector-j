@@ -4,19 +4,27 @@
 package org.mariadb.jdbc.plugin.authentication.standard;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.security.spec.InvalidKeySpecException;
 import java.sql.SQLException;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
+import org.mariadb.jdbc.HostAddress;
 import org.mariadb.jdbc.client.Context;
 import org.mariadb.jdbc.client.ReadableByteBuf;
 import org.mariadb.jdbc.client.socket.Reader;
 import org.mariadb.jdbc.client.socket.Writer;
 import org.mariadb.jdbc.plugin.AuthenticationPlugin;
 import org.mariadb.jdbc.plugin.Credential;
+import org.mariadb.jdbc.util.StringUtils;
 
 /** Parsec password plugin */
 public class ParsecPasswordPlugin implements AuthenticationPlugin {
@@ -38,12 +46,47 @@ public class ParsecPasswordPlugin implements AuthenticationPlugin {
    */
   private static final int MAX_ITERATION_FACTOR = 20;
 
+  /** Length of the server nonce, and of the client one. */
+  private static final int NONCE_LENGTH = 32;
+
+  /** Maximum number of accounts whose derived key is kept. */
+  private static final int KEY_CACHE_SIZE = 128;
+
+  /**
+   * Derived keys of the accounts already used, least recently used evicted first. Deriving the key
+   * is, on purpose, what costs in this authentication: PBKDF2 with 262144 rounds for a server
+   * default configuration. Keeping it, with the ext-salt it has been derived with, permits the
+   * following connections of the same account to sign the server nonce at once, without asking the
+   * server for the ext-salt (MDEV-34846) nor deriving the key again.
+   */
+  private static final Map<String, DerivedKey> KEY_CACHE =
+      Collections.synchronizedMap(
+          new LinkedHashMap<String, DerivedKey>(16, 0.75f, true) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, DerivedKey> eldest) {
+              return size() > KEY_CACHE_SIZE;
+            }
+          });
+
   private final String authenticationData;
   private final byte[] seed;
+  private final String cacheKey;
   private byte[] hash;
 
   /**
-   * Initialization.
+   * Key derived from a password.
+   *
+   * @param extSalt ext-salt the key has been derived with: 'P', iteration factor, salt
+   * @param expandedKey Ed25519 expanded private key
+   * @param publicKey Ed25519 raw public key
+   */
+  private record DerivedKey(byte[] extSalt, byte[] expandedKey, byte[] publicKey) {}
+
+  /**
+   * Initialization, without any account information: nothing is kept from one connection to the
+   * next.
    *
    * @param authenticationData authentication data (password/token)
    * @param seed server provided seed
@@ -51,6 +94,109 @@ public class ParsecPasswordPlugin implements AuthenticationPlugin {
   public ParsecPasswordPlugin(String authenticationData, byte[] seed) {
     this.seed = seed;
     this.authenticationData = authenticationData;
+    this.cacheKey = null;
+  }
+
+  /**
+   * Initialization.
+   *
+   * @param credential account credential
+   * @param seed server provided seed
+   * @param hostAddress host address
+   */
+  public ParsecPasswordPlugin(Credential credential, byte[] seed, HostAddress hostAddress) {
+    this.seed = seed;
+    this.authenticationData = credential.password();
+    this.cacheKey = cacheKey(credential, hostAddress);
+  }
+
+  /**
+   * Identifier of an account in the derived key cache. The password is part of it, for a connection
+   * using another password to never sign with a key that is not its own, and it is hashed, the
+   * cache not having to hold passwords.
+   *
+   * @param credential account credential
+   * @param hostAddress host address
+   * @return cache key, null when the account is not known enough to be cached
+   */
+  static String cacheKey(Credential credential, HostAddress hostAddress) {
+    if (credential.user() == null || credential.password() == null || hostAddress == null) {
+      return null;
+    }
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      for (String part :
+          new String[] {hostAddress.toString(), credential.user(), credential.password()}) {
+        byte[] bytes = part.getBytes(StandardCharsets.UTF_8);
+        // length prefixed, for ("ab", "c") and ("a", "bc") to differ
+        digest.update(
+            new byte[] {
+              (byte) (bytes.length >>> 24),
+              (byte) (bytes.length >>> 16),
+              (byte) (bytes.length >>> 8),
+              (byte) bytes.length
+            });
+        digest.update(bytes);
+      }
+      return StringUtils.byteArrayToHexString(digest.digest());
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 MessageDigest expected to be available", e);
+    }
+  }
+
+  /** Forget every derived key. */
+  static void clearKeyCache() {
+    KEY_CACHE.clear();
+  }
+
+  private DerivedKey cachedKey() {
+    return cacheKey == null ? null : KEY_CACHE.get(cacheKey);
+  }
+
+  /**
+   * Indicate if the server accepts a signed nonce it has not been asked the ext-salt for
+   * (MDEV-34846). Servers before that only accept an empty packet first, and fail the
+   * authentication for anything else: there is no capability to rely on, only the version.
+   *
+   * @param context connection context
+   * @return true if the ext-salt request can be skipped
+   */
+  static boolean canSkipExtSaltRequest(Context context) {
+    return context.getVersion().isMariaDBServer()
+        && context.getVersion().versionGreaterOrEqual(13, 3, 0);
+  }
+
+  /**
+   * Answer in the handshake response, when the server proposes parsec in its initial handshake. The
+   * signed nonce is sent at once when the key of this account is known, an empty answer requesting
+   * the ext-salt if not.
+   *
+   * @param context connection context
+   * @return authentication data
+   */
+  @Override
+  public byte[] handshakeResponse(Context context) throws SQLException {
+    // a seed of another length is not a parsec nonce, but the data of another plugin
+    if (seed.length != NONCE_LENGTH) return null;
+    DerivedKey key = canSkipExtSaltRequest(context) ? cachedKey() : null;
+    return key == null ? new byte[0] : signedResponse(key);
+  }
+
+  /**
+   * Server answered to the handshake response with the ext-salt: either it was requested, or the
+   * server does not accept the key the nonce has been signed with.
+   *
+   * @param buf ext-salt packet
+   * @param out out stream
+   * @param in in stream
+   * @param context connection context
+   * @return response packet
+   */
+  @Override
+  public ReadableByteBuf processHandshakeData(
+      ReadableByteBuf buf, Writer out, Reader in, Context context)
+      throws SQLException, IOException {
+    return answerExtSalt(buf, out, in, context);
   }
 
   /**
@@ -68,10 +214,41 @@ public class ParsecPasswordPlugin implements AuthenticationPlugin {
       Writer out, Reader in, Context context, boolean sslFingerPrintValidation)
       throws SQLException, IOException {
 
-    // request ext-salt
-    out.writeEmptyPacket();
+    DerivedKey key = canSkipExtSaltRequest(context) ? cachedKey() : null;
+    if (key == null) {
+      // request ext-salt
+      out.writeEmptyPacket();
+    } else {
+      // key is already known: sign at once, saving the ext-salt round-trip
+      out.writeBytes(signedResponse(key));
+      out.flush();
+    }
 
     ReadableByteBuf buf = in.readReusablePacket();
+    switch (buf.getByte() & 0xFF) {
+      case 0x00:
+      case 0xFE:
+      case 0xFF:
+        // OK, authentication switch or error: not for this plugin. The ext-salt never begins
+        // with one of those, the server escaping them with a 0x01 byte.
+        return buf;
+      default:
+        // ext-salt, requested or sent by a server that does not accept the signature
+        return answerExtSalt(buf, out, in, context);
+    }
+  }
+
+  /**
+   * Derive the key from the ext-salt the server sent, and answer with the signed nonce.
+   *
+   * @param buf ext-salt packet
+   * @param out out stream
+   * @param in in stream
+   * @param context connection context
+   * @return response packet
+   */
+  private ReadableByteBuf answerExtSalt(ReadableByteBuf buf, Writer out, Reader in, Context context)
+      throws SQLException, IOException {
 
     byte firstByte = 0;
     int iterations = 100;
@@ -103,36 +280,57 @@ public class ParsecPasswordPlugin implements AuthenticationPlugin {
 
     byte[] salt = new byte[buf.readableBytes()];
     buf.readBytes(salt);
-    char[] password =
-        this.authenticationData == null ? new char[0] : this.authenticationData.toCharArray();
+    byte[] extSalt = combineArray(new byte[] {(byte) 'P', (byte) iterations}, salt);
 
     try {
-      // hash password with PBKDF2: the 256-bit result is the Ed25519 secret seed
-      PBEKeySpec spec = new PBEKeySpec(password, salt, 1024 << iterations, 256);
-      SecretKey key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512").generateSecret(spec);
-      byte[] expandedKey = Ed25519Signer.expand(key.getEncoded());
-      byte[] rawPublicKey = Ed25519Signer.publicKey(expandedKey);
+      // a key derived with this very ext-salt does not have to be derived again
+      DerivedKey key = cachedKey();
+      if (key == null || !Arrays.equals(key.extSalt(), extSalt)) {
+        char[] password =
+            this.authenticationData == null ? new char[0] : this.authenticationData.toCharArray();
 
-      hash =
-          combineArray(
-              combineArray(new byte[] {(byte) 'P', (byte) iterations}, salt), rawPublicKey);
+        // hash password with PBKDF2: the 256-bit result is the Ed25519 secret seed
+        PBEKeySpec spec = new PBEKeySpec(password, salt, 1024 << iterations, 256);
+        SecretKey secretKey =
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512").generateSecret(spec);
+        byte[] expandedKey = Ed25519Signer.expand(secretKey.getEncoded());
 
-      // generate client nonce
-      byte[] clientScramble = new byte[32];
-      SecureRandom.getInstanceStrong().nextBytes(clientScramble);
-
-      // sign concatenation of server nonce + client nonce with private key
-      byte[] signature =
-          Ed25519Signer.sign(expandedKey, rawPublicKey, combineArray(seed, clientScramble));
+        key = new DerivedKey(extSalt, expandedKey, Ed25519Signer.publicKey(expandedKey));
+        if (cacheKey != null) KEY_CACHE.put(cacheKey, key);
+      }
 
       // send result to server
-      out.writeBytes(clientScramble);
-      out.writeBytes(signature);
+      out.writeBytes(signedResponse(key));
       out.flush();
 
       return in.readReusablePacket();
 
     } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
+      // not expected
+      throw new SQLException("Error during parsec authentication", e);
+    }
+  }
+
+  /**
+   * Client answer: a client nonce, followed by the signature of the server nonce and of the client
+   * nonce.
+   *
+   * @param key derived key to sign with
+   * @return client nonce (32 bytes) + signature (64 bytes)
+   */
+  private byte[] signedResponse(DerivedKey key) throws SQLException {
+    hash = combineArray(key.extSalt(), key.publicKey());
+    try {
+      // generate client nonce
+      byte[] clientScramble = new byte[NONCE_LENGTH];
+      SecureRandom.getInstanceStrong().nextBytes(clientScramble);
+
+      // sign concatenation of server nonce + client nonce with private key
+      byte[] signature =
+          Ed25519Signer.sign(
+              key.expandedKey(), key.publicKey(), combineArray(seed, clientScramble));
+      return combineArray(clientScramble, signature);
+    } catch (NoSuchAlgorithmException e) {
       // not expected
       throw new SQLException("Error during parsec authentication", e);
     }

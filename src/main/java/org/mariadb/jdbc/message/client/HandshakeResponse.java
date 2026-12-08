@@ -45,6 +45,7 @@ public final class HandshakeResponse implements ClientMessage {
   private final byte exchangeCharset;
   private final byte[] seed;
   private final Integer maxAllowedPacket;
+  private final byte[] pluginAuthData;
   private String authenticationPluginType;
 
   /**
@@ -66,8 +67,43 @@ public final class HandshakeResponse implements ClientMessage {
       String host,
       long clientCapabilities,
       byte exchangeCharset) {
+    this(
+        credential,
+        authenticationPluginType,
+        seed,
+        null,
+        conf,
+        host,
+        clientCapabilities,
+        exchangeCharset);
+  }
+
+  /**
+   * Object with parsed results
+   *
+   * @param credential credential
+   * @param authenticationPluginType authentication plugin to use
+   * @param seed server seed
+   * @param pluginAuthData authentication data of the plugin the server proposes, when that plugin
+   *     answers in the handshake response. If null, the answer is the one of mysql_native_password
+   *     (or of mysql_clear_password)
+   * @param conf configuration
+   * @param host current host
+   * @param clientCapabilities client capabilities
+   * @param exchangeCharset connection charset
+   */
+  public HandshakeResponse(
+      Credential credential,
+      String authenticationPluginType,
+      byte[] seed,
+      byte[] pluginAuthData,
+      Configuration conf,
+      String host,
+      long clientCapabilities,
+      byte exchangeCharset) {
     this.authenticationPluginType = authenticationPluginType;
     this.seed = seed;
+    this.pluginAuthData = pluginAuthData;
     this.username = credential.user();
     this.password = credential.password();
     this.database = conf.database();
@@ -139,7 +175,9 @@ public final class HandshakeResponse implements ClientMessage {
   public int encode(Writer writer, Context context) throws IOException {
 
     final byte[] authData;
-    if ("mysql_clear_password".equals(authenticationPluginType)) {
+    if (pluginAuthData != null) {
+      authData = pluginAuthData;
+    } else if ("mysql_clear_password".equals(authenticationPluginType)) {
       authData =
           (password == null) ? new byte[0] : password.toString().getBytes(StandardCharsets.UTF_8);
     } else {

@@ -77,7 +77,8 @@ public interface Context {
   String getRedirectUrl();
 
   /**
-   * Get connection initial seed
+   * Get connection initial seed: the 20 bytes scramble of the server handshake, even when the
+   * server proposes there an authentication plugin with a longer nonce
    *
    * @return initial seed
    */

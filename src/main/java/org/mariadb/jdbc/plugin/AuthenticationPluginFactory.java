@@ -28,6 +28,21 @@ public interface AuthenticationPluginFactory {
       String authenticationData, byte[] seed, Configuration conf, HostAddress hostAddress);
 
   /**
+   * Plugin initialization, when the account is known. Plugins keeping data from one connection to
+   * the next need the user name to tell accounts apart.
+   *
+   * @param credential account credential
+   * @param seed server provided seed
+   * @param conf Connection options
+   * @param hostAddress host address
+   * @return authentication plugin
+   */
+  default AuthenticationPlugin initialize(
+      Credential credential, byte[] seed, Configuration conf, HostAddress hostAddress) {
+    return initialize(credential.password(), seed, conf, hostAddress);
+  }
+
+  /**
    * Whether this authentication plugin requires a secure connection. Plugins that transmit the
    * password (or other secret) in clear text return {@code true}; the driver then only runs them
    * over a secure transport (TLS, or a local unix socket), never over plain TCP.

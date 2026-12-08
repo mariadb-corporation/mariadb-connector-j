@@ -166,6 +166,27 @@ public class Common {
             .contains("enterprise");
   }
 
+  /**
+   * Indicate if the server has the parsec authentication plugin: installed from its library, or
+   * part of the server since 13.3 (MDEV-42746), where there is no library to install.
+   *
+   * @param stmt statement
+   * @return true if parsec accounts can be created
+   * @throws SQLException if plugins cannot be listed
+   */
+  public static boolean hasParsecPlugin(java.sql.Statement stmt) throws SQLException {
+    try {
+      stmt.execute("INSTALL SONAME 'auth_parsec'");
+      return true;
+    } catch (SQLException sqle) {
+      ResultSet rs =
+          stmt.executeQuery(
+              "SELECT 1 FROM information_schema.PLUGINS WHERE PLUGIN_NAME = 'parsec' AND"
+                  + " PLUGIN_STATUS = 'ACTIVE'");
+      return rs.next();
+    }
+  }
+
   public static boolean hasCapability(long capability) {
     return sharedConn.getContext().hasClientCapability(capability);
   }
