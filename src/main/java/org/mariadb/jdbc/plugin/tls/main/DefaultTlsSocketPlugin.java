@@ -41,7 +41,7 @@ import org.mariadb.jdbc.util.log.Loggers;
 public class DefaultTlsSocketPlugin implements TlsSocketPlugin {
   private static final Logger logger = Loggers.getLogger(DefaultTlsSocketPlugin.class);
 
-  private static final ConcurrentHashMap<String, CachedTrust> TRUST_CACHE =
+  private static final ConcurrentHashMap<String, X509TrustManager> TRUST_CACHE =
       new ConcurrentHashMap<>();
 
   private static final ConcurrentHashMap<String, KeyManager[]> KEY_CACHE =
@@ -51,7 +51,8 @@ public class DefaultTlsSocketPlugin implements TlsSocketPlugin {
 
   /**
    * Non-mapped option {@code disableSslContextCache} to disable the trust/key-manager cache and
-   * rebuild the managers on every connection.
+   * rebuild the managers on every connection. The connections of a configuration then do not share
+   * their TLS context anymore, so that no TLS session is resumed.
    */
   private static boolean cacheDisabled(Configuration conf) {
     return Boolean.parseBoolean(
@@ -125,43 +126,36 @@ public class DefaultTlsSocketPlugin implements TlsSocketPlugin {
       return buildTrustManager(conf, exceptionFactory, hostAddress);
     }
     String key = trustCacheKey(conf, hostAddress);
-    CachedTrust cached = TRUST_CACHE.get(key);
+    X509TrustManager cached = TRUST_CACHE.get(key);
     if (cached == null) {
       cached = buildTrust(conf, exceptionFactory, hostAddress);
       // bound memory: store rotation creates new keys over time. Reset rather than grow unbounded.
       if (TRUST_CACHE.size() >= MAX_CACHE_SIZE) TRUST_CACHE.clear();
-      CachedTrust previous = TRUST_CACHE.putIfAbsent(key, cached);
+      X509TrustManager previous = TRUST_CACHE.putIfAbsent(key, cached);
       if (previous != null) cached = previous;
     }
-    return wrapTrust(cached);
+    return new TrustManager[] {cached};
   }
 
   // package-private (not private) so the JMH benchmark can measure an uncached baseline
   TrustManager[] buildTrustManager(
       Configuration conf, ExceptionFactory exceptionFactory, HostAddress hostAddress)
       throws SQLException {
-    return wrapTrust(buildTrust(conf, exceptionFactory, hostAddress));
+    return new TrustManager[] {buildTrust(conf, exceptionFactory, hostAddress)};
   }
 
   /**
-   * Wraps the cached base trust manager for a single connection: paths that defer identity
-   * validation to authentication get a fresh {@link MariaDbX509DeferredIdentityTrustManager} (so
-   * the captured fingerprint is per-connection state); other paths use the stateless base directly.
+   * Trust manager of a configuration. It keeps nothing about the connections it serves, so that the
+   * same one is given to all the connections that have the same trust configuration: this is what
+   * lets them share a TLS context, see {@link Configuration#tlsContext(HostAddress,
+   * ExceptionFactory)}.
    */
-  private static TrustManager[] wrapTrust(CachedTrust cachedTrust) {
-    return new TrustManager[] {
-      cachedTrust.deferIdentity
-          ? new MariaDbX509DeferredIdentityTrustManager(cachedTrust.base)
-          : cachedTrust.base
-    };
-  }
-
-  private CachedTrust buildTrust(
+  private X509TrustManager buildTrust(
       Configuration conf, ExceptionFactory exceptionFactory, HostAddress hostAddress)
       throws SQLException {
     SslMode sslMode = hostAddress.sslMode == null ? conf.sslMode() : hostAddress.sslMode;
     if (sslMode == SslMode.TRUST) {
-      return new CachedTrust(new MariaDbX509TrustingManager(), false);
+      return new MariaDbX509TrustingManager();
     }
 
     // the certificate to trust: the serverSslCert option, else the one the credential plugin
@@ -215,7 +209,7 @@ public class DefaultTlsSocketPlugin implements TlsSocketPlugin {
           tmf.init(ks);
           for (TrustManager tm : tmf.getTrustManagers()) {
             if (tm instanceof X509TrustManager manager) {
-              return new CachedTrust(manager, false);
+              return manager;
             }
           }
         } catch (GeneralSecurityException generalSecurityEx) {
@@ -266,7 +260,7 @@ public class DefaultTlsSocketPlugin implements TlsSocketPlugin {
           tmf.init(ks);
           for (TrustManager tm : tmf.getTrustManagers()) {
             if (tm instanceof X509TrustManager manager1) {
-              return new CachedTrust(manager1, false);
+              return manager1;
             }
           }
         } catch (GeneralSecurityException generalSecurityEx) {
@@ -287,7 +281,9 @@ public class DefaultTlsSocketPlugin implements TlsSocketPlugin {
           if (tm instanceof X509TrustManager manager2) {
             // unless disabled, a certificate the system trust store cannot validate defers
             // identity validation to authentication (fingerprint bound to the password)
-            return new CachedTrust(manager2, conf.deferCertificateValidation());
+            return conf.deferCertificateValidation()
+                ? new MariaDbX509DeferredIdentityTrustManager(manager2)
+                : manager2;
           }
         }
       } catch (Exception e) {
@@ -437,18 +433,6 @@ public class DefaultTlsSocketPlugin implements TlsSocketPlugin {
     } catch (NoSuchAlgorithmException e) {
       // unreachable, SHA-256 always exists
       return input;
-    }
-  }
-
-  private static final class CachedTrust {
-    private final X509TrustManager base;
-    // when true, this path cannot validate the server certificate against the trust store and
-    // defers identity validation to authentication (per-connection fingerprint capture)
-    private final boolean deferIdentity;
-
-    private CachedTrust(X509TrustManager base, boolean deferIdentity) {
-      this.base = base;
-      this.deferIdentity = deferIdentity;
     }
   }
 }

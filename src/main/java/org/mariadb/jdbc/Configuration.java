@@ -21,11 +21,18 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import javax.net.ssl.KeyManager;
+import javax.net.ssl.TrustManager;
+import org.mariadb.jdbc.client.tls.TlsContext;
+import org.mariadb.jdbc.export.ExceptionFactory;
 import org.mariadb.jdbc.export.HaMode;
 import org.mariadb.jdbc.export.SslMode;
 import org.mariadb.jdbc.plugin.Codec;
 import org.mariadb.jdbc.plugin.CredentialPlugin;
+import org.mariadb.jdbc.plugin.TlsSocketPlugin;
 import org.mariadb.jdbc.plugin.credential.CredentialPluginLoader;
+import org.mariadb.jdbc.plugin.tls.TlsSocketPluginLoader;
 import org.mariadb.jdbc.util.CodecLookup;
 import org.mariadb.jdbc.util.constants.CatalogTerm;
 import org.mariadb.jdbc.util.constants.MetaExportedKeys;
@@ -82,6 +89,7 @@ public class Configuration {
     EXCLUDED_FIELDS.add("addresses");
     EXCLUDED_FIELDS.add("initialUrl");
     EXCLUDED_FIELDS.add("codecs");
+    EXCLUDED_FIELDS.add("tlsContexts");
 
     SECURE_FIELDS = new HashSet<>();
     SECURE_FIELDS.add("password");
@@ -96,6 +104,7 @@ public class Configuration {
     PROPERTIES_TO_SKIP.add("CATALOG_TERM");
     PROPERTIES_TO_SKIP.add("SCHEMA_TERM");
     PROPERTIES_TO_SKIP.add("cachedCodecs");
+    PROPERTIES_TO_SKIP.add("tlsContexts");
 
     SENSITIVE_FIELDS = new HashSet<>();
     SENSITIVE_FIELDS.add("password");
@@ -225,6 +234,13 @@ public class Configuration {
   private boolean allowPublicKeyRetrieval;
 
   private Codec<?>[] codecs;
+
+  /**
+   * TLS context of the connections of this configuration, for each sslMode in use (a host can have
+   * its own). Not an option: it belongs to this object, and is not given to its copies, except to
+   * the ones {@link #clone(String, String)} makes, which only differ by their credentials.
+   */
+  private Map<SslMode, TlsContext> tlsContexts = new ConcurrentHashMap<>();
 
   private Configuration(Builder builder) {
     // Set basic configuration
@@ -1447,17 +1463,23 @@ public class Configuration {
   }
 
   /**
-   * Clone configuration with another user/password
+   * Clone configuration with another user/password.
+   *
+   * <p>The clone shares the TLS contexts of this configuration, so that its connections resume the
+   * TLS sessions of the same servers: a TLS context does not depend on the credentials.
    *
    * @param username new username
    * @param password new password
    * @return new cloned configuration object
    */
   public Configuration clone(String username, String password) {
-    return this.toBuilder()
-        .user(username != null && username.isEmpty() ? null : username)
-        .password(password != null && password.isEmpty() ? null : password)
-        .build();
+    Configuration clone =
+        this.toBuilder()
+            .user(username != null && username.isEmpty() ? null : username)
+            .password(password != null && password.isEmpty() ? null : password)
+            .build();
+    clone.tlsContexts = tlsContexts;
+    return clone;
   }
 
   public boolean havePrimaryHostOnly() {
@@ -2184,6 +2206,45 @@ public class Configuration {
    */
   public Properties nonMappedOptions() {
     return nonMappedOptions;
+  }
+
+  /**
+   * TLS context for a connection to a host of this configuration.
+   *
+   * <p>The connections of a configuration share their TLS context: JSSE keeps the TLS sessions in
+   * it, so that a connection resumes the TLS session of a previous connection to the same server.
+   * This is the case of the connections of a pool or of a data source. A configuration that is
+   * built again for each connection ({@code DriverManager.getConnection(url)}), or copied ({@link
+   * #clone(String, String)}), has its own context, then nothing to resume.
+   *
+   * <p>The context is kept as long as the TLS plugin gives the same key and trust managers. It is
+   * replaced when they change (key store or trust store replaced on disk), and not kept at all when
+   * the plugin builds new ones for each connection.
+   *
+   * @param hostAddress host to connect to
+   * @param exceptionFactory exception factory
+   * @return TLS context
+   * @throws SQLException if key store or trust store cannot be loaded, or the SSL context cannot be
+   *     initialized
+   */
+  public TlsContext tlsContext(HostAddress hostAddress, ExceptionFactory exceptionFactory)
+      throws SQLException {
+    TlsSocketPlugin plugin = TlsSocketPluginLoader.get(tlsSocketType);
+    KeyManager[] keyManagers = plugin.getKeyManager(this, exceptionFactory);
+    TrustManager[] trustManagers = plugin.getTrustManager(this, exceptionFactory, hostAddress);
+
+    // JSSE finds the session to resume by host and port: without host name (pipe, unix socket)
+    // nothing identifies the server a session belongs to
+    if (hostAddress.host == null || hostAddress.host.isEmpty()) {
+      return new TlsContext(keyManagers, trustManagers, exceptionFactory);
+    }
+    SslMode mode = hostAddress.sslMode == null ? sslMode : hostAddress.sslMode;
+    TlsContext tlsContext = tlsContexts.get(mode);
+    if (tlsContext == null || !tlsContext.isBuiltWith(keyManagers, trustManagers)) {
+      tlsContext = new TlsContext(keyManagers, trustManagers, exceptionFactory);
+      tlsContexts.put(mode, tlsContext);
+    }
+    return tlsContext;
   }
 
   /**

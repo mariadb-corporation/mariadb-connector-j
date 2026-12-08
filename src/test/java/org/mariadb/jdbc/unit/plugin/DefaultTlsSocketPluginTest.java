@@ -68,9 +68,10 @@ class DefaultTlsSocketPluginTest {
   }
 
   @Test
-  void deferredIdentityWrapperIsPerConnection() throws SQLException {
-    // The deferred-identity (system-trust-store) path must hand each connection its own
-    // MariaDbX509DeferredIdentityTrustManager so the captured fingerprint is per-connection state.
+  void deferredIdentityTrustManagerIsShared() throws SQLException {
+    // The deferred-identity (system-trust-store) trust manager keeps nothing about the handshakes
+    // it sees: connections of the same trust configuration get the same instance, which is what
+    // lets a Configuration keep one SSLContext (and so resume TLS sessions) for its connections.
     DefaultTlsSocketPlugin plugin = new DefaultTlsSocketPlugin();
     Configuration conf =
         Configuration.parse("jdbc:mariadb://localhost:3306/test?sslMode=verify_full");
@@ -79,8 +80,7 @@ class DefaultTlsSocketPluginTest {
     TrustManager second = firstTrustManager(plugin, conf);
 
     assertTrue(first instanceof MariaDbX509DeferredIdentityTrustManager);
-    assertNotSame(
-        first, second, "each connection must get its own deferred-identity trust manager");
+    assertSame(first, second, "same trust configuration must give the same trust manager");
   }
 
   @Test
@@ -237,9 +237,8 @@ class DefaultTlsSocketPluginTest {
 
   @Test
   void eachCallReturnsFreshSocketFactory() throws SQLException {
-    // The SSLContext/SSLSocketFactory is intentionally NOT cached: a fresh one per connection means
-    // its client SSL session cache is single-use, so TLS session resumption cannot occur across
-    // connections. (Only the underlying trust/key material is cached.)
+    // getSocketFactory builds a new SSLContext at each call: the context connections share, and
+    // with it the TLS sessions to resume, is the one their Configuration holds (see TlsContextTest)
     DefaultTlsSocketPlugin plugin = new DefaultTlsSocketPlugin();
     Configuration conf =
         Configuration.parse("jdbc:mariadb://localhost:3306/test?sslMode=verify_full");
@@ -247,6 +246,6 @@ class DefaultTlsSocketPluginTest {
     assertNotSame(
         socketFactory(plugin, conf),
         socketFactory(plugin, conf),
-        "each connection must get its own SSLSocketFactory (no shared session cache)");
+        "each call must give a new SSLSocketFactory");
   }
 }

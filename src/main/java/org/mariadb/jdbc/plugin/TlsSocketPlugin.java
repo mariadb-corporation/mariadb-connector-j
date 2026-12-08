@@ -33,10 +33,14 @@ public interface TlsSocketPlugin {
   /**
    * Build an {@link SSLSocketFactory} for the given configuration.
    *
-   * <p>A fresh {@code SSLContext} is built on every call, so its (single-use) client SSL session
-   * cache is never shared between connections and TLS session resumption cannot occur across
-   * connections. The trust/key managers, the comparatively expensive part (loading key/trust
-   * stores), are what implementations are expected to cache, not the factory itself.
+   * <p>A fresh {@code SSLContext} is built on every call, so its client SSL session cache is not
+   * shared with anything. Connections do not use this method: the connections of a {@link
+   * Configuration} share the context it holds ({@link Configuration#tlsContext(HostAddress,
+   * ExceptionFactory)}), for TLS sessions to be resumed, as long as this plugin gives them the same
+   * key and trust managers. The managers, the comparatively expensive part (loading key/trust
+   * stores), are then what implementations are expected to cache. A resumed TLS session is not
+   * submitted to the trust managers again: an implementation that needs them to be called for every
+   * connection must return new managers on each call.
    *
    * @param conf configuration
    * @param exceptionFactory exception factory
@@ -55,8 +59,8 @@ public interface TlsSocketPlugin {
 
   /**
    * Build a fresh {@link SSLSocketFactory} from the given managers. A new {@code SSLContext} is
-   * created on each call, so no client SSL session cache is shared between connections (no TLS
-   * session resumption across connections).
+   * created on each call: TLS sessions are only resumed between the sockets of the returned
+   * factory.
    *
    * @param keyManagers key managers (maybe {@code null})
    * @param trustManagers trust managers

@@ -40,8 +40,6 @@ import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
-import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
 import org.mariadb.jdbc.Configuration;
 import org.mariadb.jdbc.HostAddress;
 import org.mariadb.jdbc.ServerPreparedStatement;
@@ -57,7 +55,7 @@ import org.mariadb.jdbc.client.socket.Writer;
 import org.mariadb.jdbc.client.socket.impl.CompressInputStream;
 import org.mariadb.jdbc.client.socket.impl.CompressOutputStream;
 import org.mariadb.jdbc.client.socket.impl.UnixDomainSocket;
-import org.mariadb.jdbc.client.tls.MariaDbX509DeferredIdentityTrustManager;
+import org.mariadb.jdbc.client.tls.TlsContext;
 import org.mariadb.jdbc.client.util.ClosableLock;
 import org.mariadb.jdbc.client.util.MutableByte;
 import org.mariadb.jdbc.export.ExceptionFactory;
@@ -238,11 +236,11 @@ public class StandardClient implements Client, AutoCloseable {
     sendSslRequest(handshake, clientCapabilities);
 
     TlsSocketPlugin socketPlugin = TlsSocketPluginLoader.get(conf.tlsSocketType());
-    TrustManager[] trustManagers =
-        socketPlugin.getTrustManager(conf, context.getExceptionFactory(), hostAddress);
-    SSLSocket sslSocket = createSslSocket(conf, socketPlugin, trustManagers);
+    // the TLS context belongs to the configuration: its connections resume each other's session
+    TlsContext tlsContext = conf.tlsContext(hostAddress, context.getExceptionFactory());
+    SSLSocket sslSocket = socketPlugin.createSocket(socket, tlsContext.socketFactory(), peerHost());
     configureSslSocket(sslSocket, conf, sslMode);
-    handleSslHandshake(sslSocket, trustManagers, sslMode);
+    handleSslHandshake(sslSocket, tlsContext, sslMode);
     return sslSocket;
   }
 
@@ -283,17 +281,6 @@ public class StandardClient implements Client, AutoCloseable {
         .encode(writer, context);
   }
 
-  private SSLSocket createSslSocket(
-      Configuration conf, TlsSocketPlugin socketPlugin, TrustManager[] trustManagers)
-      throws SQLException, IOException {
-    SSLSocketFactory sslSocketFactory =
-        TlsSocketPlugin.newSslSocketFactory(
-            socketPlugin.getKeyManager(conf, context.getExceptionFactory()),
-            trustManagers,
-            context.getExceptionFactory());
-    return socketPlugin.createSocket(socket, sslSocketFactory, peerHost());
-  }
-
   private void configureSslSocket(SSLSocket sslSocket, Configuration conf, SslMode sslMode)
       throws SQLException {
     enabledSslProtocolSuites(sslSocket, conf);
@@ -314,8 +301,7 @@ public class StandardClient implements Client, AutoCloseable {
     sslSocket.setSSLParameters(params);
   }
 
-  private void handleSslHandshake(
-      SSLSocket sslSocket, TrustManager[] trustManagers, SslMode sslMode)
+  private void handleSslHandshake(SSLSocket sslSocket, TlsContext tlsContext, SslMode sslMode)
       throws IOException, SQLException {
     try {
       sslSocket.startHandshake();
@@ -333,9 +319,19 @@ public class StandardClient implements Client, AutoCloseable {
       }
       throw e;
     }
-    if (trustManagers.length > 0
-        && trustManagers[0] instanceof MariaDbX509DeferredIdentityTrustManager manager) {
-      certFingerprint = manager.getFingerprint();
+    // Is the identity of the server still to be validated during authentication (certificate the
+    // trust store does not validate) ? Asked from the TLS session, the same way whether JSSE has
+    // created it for this connection or resumed the one of a previous connection: a resumed
+    // session has not gone through the trust manager. Nothing is remembered of a previous
+    // validation: each connection proves the fingerprint again.
+    try {
+      certFingerprint = tlsContext.fingerprintToValidate(sslSocket.getSession());
+    } catch (CertificateException e) {
+      SSLHandshakeException failure =
+          new SSLHandshakeException(
+              "Server certificate of the TLS session rejected: " + e.getMessage());
+      failure.initCause(e);
+      throw failure;
     }
   }
 

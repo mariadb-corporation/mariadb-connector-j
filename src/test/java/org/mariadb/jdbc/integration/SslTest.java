@@ -20,6 +20,8 @@ import org.mariadb.jdbc.Connection;
 import org.mariadb.jdbc.Statement;
 import org.mariadb.jdbc.export.SslMode;
 import org.mariadb.jdbc.integration.tools.TcpProxy;
+import org.mariadb.jdbc.integration.util.SwitchCredentialPlugin;
+import org.mariadb.jdbc.plugin.Credential;
 
 @DisplayName("SSL tests")
 public class SslTest extends Common {
@@ -403,6 +405,115 @@ public class SslTest extends Common {
     try (Connection con = (Connection) DriverManager.getConnection(url)) {
       assertNotNull(getSslVersion(con));
       Assertions.assertEquals("address=(localSocket=" + path + ")", con.__test_host());
+    }
+  }
+
+  /** One Configuration for several connections, as a pool or a DataSource has. */
+  private static Configuration sharedConfiguration(String option) throws SQLException {
+    Configuration conf = Configuration.parse(mDefUrl + "&" + option);
+    if (sslPort == null) return conf;
+    List<HostAddress> newAddresses = new ArrayList<>();
+    for (HostAddress host : conf.addresses()) {
+      newAddresses.add(host.withPort(sslPort));
+    }
+    return conf.toBuilder().addresses(newAddresses).build();
+  }
+
+  /** Value of the session status Ssl_session_reused, null when the server does not have it. */
+  private static String sslSessionReused(Connection con) throws SQLException {
+    ResultSet rs =
+        con.createStatement().executeQuery("SHOW SESSION STATUS LIKE 'Ssl_session_reused'");
+    return rs.next() ? rs.getString(2) : null;
+  }
+
+  @Test
+  public void tlsSessionResumption() throws SQLException {
+    // connections of the same Configuration share their SSLContext, so JSSE resumes TLS sessions
+    Assumptions.assumeTrue(!isMaxscale());
+    Assumptions.assumeTrue(isMariaDBServer() && minVersion(11, 4, 1));
+    for (String protocol : new String[] {"TLSv1.3", "TLSv1.2"}) {
+      for (String sslMode : new String[] {"verify-ca", "verify-full", "trust"}) {
+        Configuration conf =
+            sharedConfiguration(
+                baseOptions + "&sslMode=" + sslMode + "&enabledSslProtocolSuites=" + protocol);
+        String reused;
+        try (Connection con = NonRegisteringDriver.connect(conf)) {
+          if (!protocol.equals(getSslVersion(con))) break; // protocol not enabled on server
+          reused = sslSessionReused(con);
+          if (reused != null) assertEquals("0", reused, protocol + " " + sslMode);
+        }
+        for (int i = 0; i < 3; i++) {
+          try (Connection con = NonRegisteringDriver.connect(conf)) {
+            assertEquals(protocol, getSslVersion(con));
+            if (reused != null) assertEquals("1", sslSessionReused(con), protocol + " " + sslMode);
+          }
+        }
+        // as DataSource.getConnection(user, password) does
+        try (Connection con =
+            NonRegisteringDriver.connect(conf.clone("serverAuthUser", "!Passw0rd3Works"))) {
+          if (reused != null) assertEquals("1", sslSessionReused(con), protocol + " " + sslMode);
+        }
+        // another Configuration object, even an equal one, starts with a new TLS session
+        try (Connection con = NonRegisteringDriver.connect(conf.toBuilder().build())) {
+          if (reused != null) assertEquals("0", sslSessionReused(con), protocol + " " + sslMode);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void resumedTlsSessionStillValidatesServerIdentity() throws SQLException {
+    // JSSE does not submit the certificate of a resumed TLS session to the trust manager: a
+    // certificate the trust store does not validate must still be proven by the authentication,
+    // for each connection
+    Assumptions.assumeTrue(!isMaxscale());
+    Assumptions.assumeTrue(isMariaDBServer() && minVersion(11, 4, 1));
+    String noPasswordUser = "'resumeNoPwdUser'" + getHostSuffix();
+    Statement stmt = sharedConn.createStatement();
+    stmt.execute("CREATE USER IF NOT EXISTS " + noPasswordUser);
+    stmt.execute("GRANT SELECT ON " + sharedConn.getCatalog() + ".* TO " + noPasswordUser);
+    Credential withPassword = new Credential("serverAuthUser", "!Passw0rd3Works");
+    Credential withoutPassword = new Credential("resumeNoPwdUser", null);
+    try {
+      for (String protocol : new String[] {"TLSv1.3", "TLSv1.2"}) {
+        String option =
+            "credentialType=SWITCHTEST&sslMode=verify-ca&enabledSslProtocolSuites=" + protocol;
+
+        // without password nothing can prove the certificate. If this connects, the server has a
+        // certificate the trust store validates: nothing to test
+        SwitchCredentialPlugin.credential = withoutPassword;
+        try (Connection con = NonRegisteringDriver.connect(sharedConfiguration(option))) {
+          Assumptions.assumeTrue(false, "server certificate is trusted, cancelling test");
+        } catch (SQLException e) {
+          if (!e.getMessage().contains("Self signed certificates")) continue; // no such protocol
+        }
+
+        Configuration conf = sharedConfiguration(option);
+        SwitchCredentialPlugin.credential = withPassword;
+        String reused;
+        try (Connection con = NonRegisteringDriver.connect(conf)) {
+          reused = sslSessionReused(con);
+        }
+        try (Connection con = NonRegisteringDriver.connect(conf)) {
+          if (reused != null) assertEquals("1", sslSessionReused(con), protocol);
+        }
+
+        // same Configuration, so same TLS session: must be refused like on a new session
+        SwitchCredentialPlugin.credential = withoutPassword;
+        Common.assertThrowsContains(
+            SQLException.class,
+            () -> NonRegisteringDriver.connect(conf),
+            "Self signed certificates");
+
+        // and that refusal does not prevent a next connection that can prove it
+        SwitchCredentialPlugin.credential = withPassword;
+        try (Connection con = NonRegisteringDriver.connect(conf)) {
+          assertEquals(protocol, getSslVersion(con));
+        }
+      }
+    } finally {
+      SwitchCredentialPlugin.credential = null;
+      stmt.execute("DROP USER IF EXISTS " + noPasswordUser);
     }
   }
 
