@@ -79,6 +79,7 @@ import org.mariadb.jdbc.plugin.Credential;
 import org.mariadb.jdbc.plugin.CredentialPlugin;
 import org.mariadb.jdbc.plugin.TlsSocketPlugin;
 import org.mariadb.jdbc.plugin.authentication.AuthenticationPluginLoader;
+import org.mariadb.jdbc.plugin.authentication.standard.DummyFallbackPlugin;
 import org.mariadb.jdbc.plugin.authentication.standard.NativePasswordPlugin;
 import org.mariadb.jdbc.plugin.tls.TlsSocketPluginLoader;
 import org.mariadb.jdbc.util.IPUtility;
@@ -417,43 +418,56 @@ public class StandardClient implements Client, AutoCloseable {
         ConnectionHelper.loadCredential(conf.credentialPlugin(), conf, hostAddress);
 
     byte[] seed = handshake.getSeed();
-    AuthenticationPluginFactory authPluginFactory;
-    try {
-      authPluginFactory = AuthenticationPluginLoader.get(authType, conf);
-    } catch (SQLException e) {
+    if (authType != null
+        && authType.equals(handshake.getAuthenticationPluginType())
+        && !AuthenticationPluginLoader.isKnown(authType)) {
       // The plugin of the server handshake is the one the server expects accounts to use
-      // (MDEV-12320), not a request: when the driver cannot use it, mysql_native_password is
-      // answered if permitted, the server requesting the plugin of the account if it differs.
-      if (NATIVE_PASSWORD_PLUGIN.equals(authType)
-          || !authType.equals(handshake.getAuthenticationPluginType())) {
-        throw e;
-      }
+      // (MDEV-12320), and the driver does not know it. Like MariaDB Connector/C, nothing is
+      // answered: the server requests the plugin of the account with an authentication switch.
+      DummyFallbackPlugin fallbackPlugin = new DummyFallbackPlugin();
+      fallbackPlugin.request(authType);
+      authPlugin = fallbackPlugin;
+      authType = DummyFallbackPlugin.TYPE;
+    } else {
+      AuthenticationPluginFactory authPluginFactory;
       try {
-        authPluginFactory = AuthenticationPluginLoader.get(NATIVE_PASSWORD_PLUGIN, conf);
-      } catch (SQLException nativeNotPermitted) {
-        throw e;
+        authPluginFactory = AuthenticationPluginLoader.get(authType, conf);
+      } catch (SQLException e) {
+        // The plugin of the server handshake is the one the server expects accounts to use
+        // (MDEV-12320), not a request: when the driver cannot use it, mysql_native_password is
+        // answered if permitted, the server requesting the plugin of the account if it differs.
+        if (NATIVE_PASSWORD_PLUGIN.equals(authType)
+            || !authType.equals(handshake.getAuthenticationPluginType())) {
+          throw e;
+        }
+        try {
+          authPluginFactory = AuthenticationPluginLoader.get(NATIVE_PASSWORD_PLUGIN, conf);
+        } catch (SQLException nativeNotPermitted) {
+          throw e;
+        }
+        authType = NATIVE_PASSWORD_PLUGIN;
+        seed = handshake.getScramble();
       }
-      authType = NATIVE_PASSWORD_PLUGIN;
-      seed = handshake.getScramble();
-    }
-    if (authPluginFactory.requireSecure()
-        && !context.hasClientCapability(SSL)
-        && !(socket instanceof UnixDomainSocket)) {
-      throw context
-          .getExceptionFactory()
-          .create(
-              "Cannot use authentication plugin "
-                  + authType
-                  + " if SSL is not enabled (a clear-text password plugin requires TLS or a local"
-                  + " unix socket).",
-              "08000");
+      if (authPluginFactory.requireSecure()
+          && !context.hasClientCapability(SSL)
+          && !(socket instanceof UnixDomainSocket)) {
+        throw context
+            .getExceptionFactory()
+            .create(
+                "Cannot use authentication plugin "
+                    + authType
+                    + " if SSL is not enabled (a clear-text password plugin requires TLS or a local"
+                    + " unix socket).",
+                "08000");
+      }
+
+      authPlugin = authPluginFactory.initialize(credential, seed, conf, hostAddress);
     }
 
-    authPlugin = authPluginFactory.initialize(credential, seed, conf, hostAddress);
-
+    // nothing is sent when the plugin the server proposes is not known
     if (certFingerprint != null
         && !unixSocketTransport
-        && (!authPlugin.isMitMProof()
+        && ((!authPlugin.isMitMProof() && !(authPlugin instanceof DummyFallbackPlugin))
             || credential.password() == null
             || credential.password().isEmpty())) {
       throw context
@@ -587,6 +601,12 @@ public class StandardClient implements Client, AutoCloseable {
     Configuration conf = context.getConf();
     ReadableByteBuf buf = reader.readReusablePacket();
     int authSwitchCount = 0;
+    // answer to the plugins the driver does not know: one for the whole authentication, the
+    // number of empty packets it answers being limited
+    DummyFallbackPlugin fallbackPlugin =
+        authPlugin instanceof DummyFallbackPlugin
+            ? (DummyFallbackPlugin) authPlugin
+            : new DummyFallbackPlugin();
 
     authentication_loop:
     while (true) {
@@ -625,6 +645,15 @@ public class StandardClient implements Client, AutoCloseable {
 
           pluginInHandshake = false;
           AuthSwitchPacket authSwitchPacket = AuthSwitchPacket.decode(buf);
+          if (!AuthenticationPluginLoader.isKnown(authSwitchPacket.getPlugin())) {
+            // An account may have more than one authentication method: an empty packet is
+            // answered to a plugin the driver does not know, for the server to request the next
+            // method of the account, if any.
+            fallbackPlugin.request(authSwitchPacket.getPlugin());
+            authPlugin = fallbackPlugin;
+            buf = authPlugin.process(writer, reader, context, certFingerprint != null);
+            break;
+          }
           AuthenticationPluginFactory authPluginFactory =
               AuthenticationPluginLoader.get(authSwitchPacket.getPlugin(), conf);
           if (authPluginFactory.requireSecure()

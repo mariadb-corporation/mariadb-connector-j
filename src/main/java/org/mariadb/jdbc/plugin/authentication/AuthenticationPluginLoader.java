@@ -19,6 +19,17 @@ public final class AuthenticationPluginLoader {
   private AuthenticationPluginLoader() {}
 
   /**
+   * Indicate if an authentication plugin of this type is in the classpath, whether the
+   * configuration permits it or not.
+   *
+   * @param type authentication plugin type
+   * @return true if the driver knows this plugin
+   */
+  public static boolean isKnown(String type) {
+    return type != null && PROVIDERS.get(type, AuthenticationPluginFactory::type) != null;
+  }
+
+  /**
    * Get authentication plugin from type String. Customs authentication plugin can be added
    * implementing AuthenticationPlugin and registering new type in resources services.
    *
