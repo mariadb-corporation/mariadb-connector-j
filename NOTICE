@@ -1,0 +1,16 @@
+PKDB Connector/J
+
+This project is derived from MariaDB Connector/J:
+https://github.com/mariadb-corporation/mariadb-connector-j
+
+The original MariaDB Connector/J source and copyright notices are retained in
+the source files. The project is distributed under LGPL-2.1-or-later.
+
+The upstream JDBC package names are retained for compatibility. Retaining those
+package names does not change the original copyright ownership or license of
+the upstream portions.
+Pingkai maintains PKDB-specific changes in this fork. Those changes are
+recorded in its Git history and remain subject to the same license.
+
+Copyright (c) 2012-2014 Monty Program Ab.
+Copyright (c) 2015-2026 MariaDB plc.

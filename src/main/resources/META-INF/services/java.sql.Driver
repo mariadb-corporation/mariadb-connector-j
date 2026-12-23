@@ -1,1 +1,2 @@
 org.mariadb.jdbc.Driver
+cn.pingkai.pkdb.jdbc.Driver

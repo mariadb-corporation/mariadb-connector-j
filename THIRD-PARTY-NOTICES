@@ -1,0 +1,16 @@
+PKDB Connector/J includes or uses third-party components during development,
+testing, and optional integrations. Each component remains under its own
+license. The applicable license text must be retained when the component is
+redistributed.
+
+Direct dependency families declared by the build include:
+
+* SLF4J API: MIT License
+* JUnit and JUnit Pioneer (test scope): Eclipse Public License 2.0
+* Logback (test scope): Eclipse Public License 2.0 or LGPL-2.1
+* JMH (benchmark profile): GPL-2.0 with Classpath Exception
+* MySQL Connector/J (benchmark profile): GPL-2.0 with Universal FOSS Exception
+
+This file is a notice index, not a replacement for the license text shipped by
+each dependency. A release build must generate and review a complete dependency
+license report, including transitive dependencies and shaded content.

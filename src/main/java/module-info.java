@@ -24,6 +24,7 @@ module org.mariadb.jdbc {
   exports org.mariadb.jdbc.plugin.credential.env;
   exports org.mariadb.jdbc.plugin.credential.system;
   exports org.mariadb.jdbc.plugin.tls.main;
+  exports cn.pingkai.pkdb.jdbc;
 
   uses java.sql.Driver;
   uses org.mariadb.jdbc.plugin.CredentialPlugin;
@@ -33,7 +34,8 @@ module org.mariadb.jdbc {
   uses org.mariadb.jdbc.plugin.AuthDialogCallback;
 
   provides java.sql.Driver with
-      org.mariadb.jdbc.Driver;
+      org.mariadb.jdbc.Driver,
+      cn.pingkai.pkdb.jdbc.Driver;
   provides org.mariadb.jdbc.plugin.AuthenticationPluginFactory with
       org.mariadb.jdbc.plugin.authentication.addon.ClearPasswordPluginFactory,
       org.mariadb.jdbc.plugin.authentication.addon.SendGssApiAuthPacketFactory,

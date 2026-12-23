@@ -4,7 +4,7 @@
 #                            place by .github/sbom/enrich.groovy (skipped with SKIP_BUILD=1)
 #   2. cyclonedx validate -> CycloneDX 1.6 schema (including SPDX license ids)
 #   3. check-sbom.py      -> CISA minimum elements, purl syntax, dependency graph
-# Copies the result to target/mariadb-java-client-<version>.cdx.json and prints its path.
+# Copies the result to target/pkdb-java-client-<version>.cdx.json and prints its path.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -14,7 +14,7 @@ if [[ -z "${SKIP_BUILD:-}" ]]; then
   mvn -B -q package -DskipTests -Dgpg.skip
 fi
 version=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
-out="target/mariadb-java-client-${version}.cdx.json"
+out="target/pkdb-java-client-${version}.cdx.json"
 cp target/bom.json "$out"
 
 cli=${CYCLONEDX_CLI:-target/cyclonedx-cli}

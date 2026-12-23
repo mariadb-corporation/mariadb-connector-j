@@ -25,9 +25,9 @@
             <artifactId>spring-boot-starter-jdbc</artifactId>
         </dependency>
         <dependency>
-            <groupId>org.mariadb.jdbc</groupId>
-            <artifactId>mariadb-java-client</artifactId>
-            <version>${mariadb.connector.version}</version>
+            <groupId>cn.pingkai.jdbc</groupId>
+            <artifactId>pkdb-java-client</artifactId>
+            <version>${pkdb.connector.version}</version>
         </dependency>
     </dependencies>
 

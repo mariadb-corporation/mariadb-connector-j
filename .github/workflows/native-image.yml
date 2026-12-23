@@ -64,7 +64,7 @@ jobs:
       - name: Resolve connector JAR path
         id: jar
         run: |
-          JAR=$(ls target/mariadb-java-client-*.jar | grep -v sources | grep -v javadoc | head -1)
+          JAR=$(ls target/pkdb-java-client-*.jar | grep -v sources | grep -v javadoc | head -1)
           echo "path=$JAR" >> "$GITHUB_OUTPUT"
           echo "Using JAR: $JAR"
 
@@ -134,7 +134,7 @@ jobs:
       - name: Build Spring Boot native image
         run: |
           mvn -Pnative native:compile -q -Dgpg.skip \
-            -Dmariadb.connector.version=${{ steps.version.outputs.version }}
+            -Dpkdb.connector.version=${{ steps.version.outputs.version }}
         working-directory: .github/native-image-test/spring-boot
 
       - name: Run Spring Boot native image test

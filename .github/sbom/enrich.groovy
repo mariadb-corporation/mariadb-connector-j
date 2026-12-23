@@ -3,7 +3,7 @@
  * express (CONJ-1353 / CONC-856, CISA 2026 SBOM minimum elements). Runs from the gmavenplus
  * execution in pom.xml right after makeBom, so the file attached for Maven Central and the file
  * published on GitHub releases are the same enriched document.
- *   - MariaDB plc as SBOM author, supplier and manufacturer
+ *   - Pingkai as SBOM author, supplier and manufacturer for the fork artifact
  *   - random serial number (the plugin derives a stable UUID from the GAV, so two builds of the
  *     same version would share it, defeating per-document uniqueness)
  *   - creation timestamp when the plugin left it out: Maven 3.10 / 4 set
@@ -34,7 +34,7 @@ def suppliers = [
 // Licenses declared by name only in the dependency POM, mapped to their SPDX identifier.
 def licenseIds = [:]
 
-def mariadb = { -> [name: 'MariaDB plc', url: ['https://mariadb.com']] }
+def pingkai = { -> [name: 'Pingkai', url: ['https://github.com/pingkaicloud']] }
 
 def ed25519 = [
   type              : 'library',
@@ -66,12 +66,12 @@ if (!bom.metadata.timestamp) {
 }
 // explicit key access: on a Map, '.properties' resolves to Groovy's object property view (Groovy 5+)
 bom.metadata['properties'] = (bom.metadata['properties'] ?: []).findAll { it.name != 'cdx:reproducible' }
-bom.metadata.authors = [[name: 'MariaDB plc']]
-bom.metadata.supplier = mariadb()
-bom.metadata.manufacturer = mariadb()
+bom.metadata.authors = [[name: 'Pingkai']]
+bom.metadata.supplier = pingkai()
+bom.metadata.manufacturer = pingkai()
 // explicit key access: on a Map, '.properties' resolves to Groovy's object property view (Groovy 5+)
 bom.metadata['properties'] = (bom.metadata['properties'] ?: []) + [[name: 'package_name', value: jar.name]]
-root.supplier = mariadb()
+root.supplier = pingkai()
 root.hashes = [[alg: 'SHA-256', content: sha256]]
 
 bom.components.each { c ->

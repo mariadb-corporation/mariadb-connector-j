@@ -58,7 +58,7 @@ Additional tests , like javadoc formatting, code style validation will be done :
 		mvn package -Dmaven.test.skip=true
 ```
 
-If operation succeed, a new mariadb-java-client jar will be on the target folder.
+If operation succeeds, a new pkdb-java-client jar will be in the target folder.
 
 # Ensure code style
 
