@@ -35,6 +35,7 @@ import org.mariadb.jdbc.plugin.Credential;
 import org.mariadb.jdbc.plugin.CredentialPlugin;
 import org.mariadb.jdbc.plugin.TlsSocketPlugin;
 import org.mariadb.jdbc.plugin.authentication.AuthenticationPluginLoader;
+import org.mariadb.jdbc.plugin.authentication.standard.DummyFallbackPlugin;
 import org.mariadb.jdbc.plugin.tls.TlsSocketPluginLoader;
 import org.mariadb.jdbc.util.ConfigurableSocketFactory;
 import org.mariadb.jdbc.util.constants.Capabilities;
@@ -284,10 +285,38 @@ public final class ConnectionHelper {
   public static void authenticationHandler(
       Credential credential, Writer writer, Reader reader, Context context)
       throws IOException, SQLException {
+    authenticationHandler(credential, writer, reader, context, null);
+  }
+
+  /**
+   * Authentication swtich handler
+   *
+   * @param credential credential
+   * @param writer socket writer
+   * @param reader socket reader
+   * @param context connection context
+   * @param handshakeFallbackPlugin answer sent in the handshake response when the plugin the server
+   *     proposes there is not known, null if the handshake response has been sent with a known
+   *     plugin
+   * @throws IOException if any socket error occurs
+   * @throws SQLException if any other kind of issue occurs
+   */
+  public static void authenticationHandler(
+      Credential credential,
+      Writer writer,
+      Reader reader,
+      Context context,
+      DummyFallbackPlugin handshakeFallbackPlugin)
+      throws IOException, SQLException {
 
     writer.permitTrace(true);
     Configuration conf = context.getConf();
     ReadableByteBuf buf = reader.readReusablePacket();
+    AuthenticationPlugin authenticationPlugin = handshakeFallbackPlugin;
+    // answer to the plugins the driver does not know: one for the whole authentication, the
+    // number of empty packets it answers being limited
+    DummyFallbackPlugin fallbackPlugin =
+        handshakeFallbackPlugin != null ? handshakeFallbackPlugin : new DummyFallbackPlugin();
 
     authentication_loop:
     while (true) {
@@ -298,8 +327,16 @@ public final class ConnectionHelper {
           // https://mariadb.com/kb/en/library/connection/#authentication-switch-request
           // *************************************************************************************
           AuthSwitchPacket authSwitchPacket = AuthSwitchPacket.decode(buf);
-          AuthenticationPlugin authenticationPlugin =
-              AuthenticationPluginLoader.get(authSwitchPacket.getPlugin(), conf);
+          if (!AuthenticationPluginLoader.isKnown(authSwitchPacket.getPlugin())) {
+            // An account may have more than one authentication method: an empty packet is
+            // answered to a plugin the driver does not know, for the server to request the next
+            // method of the account, if any.
+            fallbackPlugin.request(authSwitchPacket.getPlugin());
+            authenticationPlugin = fallbackPlugin;
+            buf = authenticationPlugin.process(writer, reader, context);
+            break;
+          }
+          authenticationPlugin = AuthenticationPluginLoader.get(authSwitchPacket.getPlugin(), conf);
 
           authenticationPlugin.initialize(
               credential.getPassword(), authSwitchPacket.getSeed(), conf);
@@ -326,6 +363,11 @@ public final class ConnectionHelper {
           break authentication_loop;
 
         default:
+          if (authenticationPlugin instanceof DummyFallbackPlugin) {
+            // data of the plugin the driver does not know
+            buf = authenticationPlugin.process(writer, reader, context);
+            break;
+          }
           throw context
               .getExceptionFactory()
               .create(

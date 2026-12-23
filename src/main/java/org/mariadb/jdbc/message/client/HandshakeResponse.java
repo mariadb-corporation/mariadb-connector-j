@@ -14,6 +14,7 @@ import org.mariadb.jdbc.client.socket.Writer;
 import org.mariadb.jdbc.client.socket.impl.PacketWriter;
 import org.mariadb.jdbc.message.ClientMessage;
 import org.mariadb.jdbc.plugin.Credential;
+import org.mariadb.jdbc.plugin.authentication.standard.DummyFallbackPlugin;
 import org.mariadb.jdbc.plugin.authentication.standard.NativePasswordPlugin;
 import org.mariadb.jdbc.util.ThreadUtils;
 import org.mariadb.jdbc.util.VersionFactory;
@@ -140,6 +141,10 @@ public final class HandshakeResponse implements ClientMessage {
       }
       authData =
           (password == null) ? new byte[0] : password.toString().getBytes(StandardCharsets.UTF_8);
+    } else if (DummyFallbackPlugin.TYPE.equals(authenticationPluginType)) {
+      // server proposes a plugin the driver does not know: nothing is answered, for the server
+      // to request the plugin of the account with an authentication switch
+      authData = new byte[0];
     } else {
       authenticationPluginType = "mysql_native_password";
       authData = NativePasswordPlugin.encryptPassword(password, seed);

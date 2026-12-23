@@ -44,6 +44,8 @@ import org.mariadb.jdbc.message.server.InitialHandshakePacket;
 import org.mariadb.jdbc.message.server.PrepareResultPacket;
 import org.mariadb.jdbc.plugin.Credential;
 import org.mariadb.jdbc.plugin.CredentialPlugin;
+import org.mariadb.jdbc.plugin.authentication.AuthenticationPluginLoader;
+import org.mariadb.jdbc.plugin.authentication.standard.DummyFallbackPlugin;
 import org.mariadb.jdbc.util.Security;
 import org.mariadb.jdbc.util.constants.Capabilities;
 import org.mariadb.jdbc.util.constants.ServerStatus;
@@ -183,6 +185,19 @@ public class StandardClient implements Client, AutoCloseable {
       }
       Credential credential = ConnectionHelper.loadCredential(credentialPlugin, conf, hostAddress);
 
+      DummyFallbackPlugin fallbackPlugin = null;
+      if (authenticationPluginType != null
+          && !"mysql_clear_password".equals(authenticationPluginType)
+          && !AuthenticationPluginLoader.isKnown(authenticationPluginType)) {
+        // The plugin of the server handshake is the one the server expects accounts to use
+        // (MDEV-12320), and the driver does not know it. Like MariaDB Connector/C, nothing is
+        // answered: the server requests the plugin of the account with an authentication switch.
+        fallbackPlugin = new DummyFallbackPlugin();
+        fallbackPlugin.request(authenticationPluginType);
+        fallbackPlugin.answeredInHandshakeResponse();
+        authenticationPluginType = DummyFallbackPlugin.TYPE;
+      }
+
       new HandshakeResponse(
               credential,
               authenticationPluginType,
@@ -194,7 +209,7 @@ public class StandardClient implements Client, AutoCloseable {
           .encode(writer, context);
       writer.flush();
 
-      ConnectionHelper.authenticationHandler(credential, writer, reader, context);
+      ConnectionHelper.authenticationHandler(credential, writer, reader, context, fallbackPlugin);
 
       // **********************************************************************
       // activate compression if required

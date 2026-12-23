@@ -14,6 +14,22 @@ import org.mariadb.jdbc.plugin.AuthenticationPlugin;
 public final class AuthenticationPluginLoader {
 
   /**
+   * Indicate if an authentication plugin of this type is in the classpath, whether the
+   * configuration permits it or not.
+   *
+   * @param type authentication plugin type
+   * @return true if the driver knows this plugin
+   */
+  public static boolean isKnown(String type) {
+    ServiceLoader<AuthenticationPlugin> loader =
+        ServiceLoader.load(AuthenticationPlugin.class, Driver.class.getClassLoader());
+    for (AuthenticationPlugin implClass : loader) {
+      if (implClass.type().equals(type)) return true;
+    }
+    return false;
+  }
+
+  /**
    * Get authentication plugin from type String. Customs authentication plugin can be added
    * implementing AuthenticationPlugin and registering new type in resources services.
    *
