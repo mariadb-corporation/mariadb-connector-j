@@ -60,6 +60,7 @@ import org.mariadb.jdbc.plugin.CredentialPlugin;
 import org.mariadb.jdbc.plugin.TlsSocketPlugin;
 import org.mariadb.jdbc.plugin.authentication.AuthenticationPluginLoader;
 import org.mariadb.jdbc.plugin.authentication.addon.ClearPasswordPlugin;
+import org.mariadb.jdbc.plugin.authentication.standard.DummyFallbackPlugin;
 import org.mariadb.jdbc.plugin.authentication.standard.NativePasswordPlugin;
 import org.mariadb.jdbc.plugin.tls.TlsSocketPluginLoader;
 import org.mariadb.jdbc.util.Security;
@@ -210,10 +211,21 @@ public class StandardClient implements Client, AutoCloseable {
       }
       Credential credential = ConnectionHelper.loadCredential(credentialPlugin, conf, hostAddress);
 
-      authPlugin =
-          "mysql_clear_password".equals(authenticationPluginType)
-              ? new ClearPasswordPlugin()
-              : new NativePasswordPlugin();
+      if ("mysql_clear_password".equals(authenticationPluginType)) {
+        authPlugin = new ClearPasswordPlugin();
+      } else if (authenticationPluginType == null
+          || AuthenticationPluginLoader.isKnown(authenticationPluginType)) {
+        authPlugin = new NativePasswordPlugin();
+      } else {
+        // The plugin of the server handshake is the one the server expects accounts to use
+        // (MDEV-12320), and the driver does not know it. Like MariaDB Connector/C, nothing is
+        // answered: the server requests the plugin of the account with an authentication switch.
+        DummyFallbackPlugin fallbackPlugin = new DummyFallbackPlugin();
+        fallbackPlugin.request(authenticationPluginType);
+        fallbackPlugin.answeredInHandshakeResponse();
+        authPlugin = fallbackPlugin;
+        authenticationPluginType = DummyFallbackPlugin.TYPE;
+      }
       // A plugin requiring SSL (e.g. mysql_clear_password, which transmits the password in clear
       // text) must only run over a secure transport - TLS or a local unix socket, never plain TCP.
       if (authPlugin.requireSsl()
@@ -232,9 +244,9 @@ public class StandardClient implements Client, AutoCloseable {
       // (self-signed / "MitM-proof without a CA"), its identity is not yet verified at this point.
       // Refuse to send the initial response with a non-MitM-proof plugin, which would otherwise
       // leak the password to a possibly attacker-controlled server before the later fingerprint
-      // identity check runs.
+      // identity check runs. Nothing is sent when the plugin the server proposes is not known.
       if (certFingerprint != null
-          && (!authPlugin.isMitMProof()
+          && ((!authPlugin.isMitMProof() && !(authPlugin instanceof DummyFallbackPlugin))
               || credential.getPassword() == null
               || credential.getPassword().isEmpty())) {
         throw context
@@ -323,6 +335,12 @@ public class StandardClient implements Client, AutoCloseable {
     writer.permitTrace(true);
     Configuration conf = context.getConf();
     ReadableByteBuf buf = reader.readReusablePacket();
+    // answer to the plugins the driver does not know: one for the whole authentication, the
+    // number of empty packets it answers being limited
+    DummyFallbackPlugin fallbackPlugin =
+        authPlugin instanceof DummyFallbackPlugin
+            ? (DummyFallbackPlugin) authPlugin
+            : new DummyFallbackPlugin();
 
     authentication_loop:
     while (true) {
@@ -333,6 +351,15 @@ public class StandardClient implements Client, AutoCloseable {
           // https://mariadb.com/kb/en/library/connection/#authentication-switch-request
           // *************************************************************************************
           AuthSwitchPacket authSwitchPacket = AuthSwitchPacket.decode(buf);
+          if (!AuthenticationPluginLoader.isKnown(authSwitchPacket.getPlugin())) {
+            // An account may have more than one authentication method: an empty packet is
+            // answered to a plugin the driver does not know, for the server to request the next
+            // method of the account, if any.
+            fallbackPlugin.request(authSwitchPacket.getPlugin());
+            authPlugin = fallbackPlugin;
+            buf = authPlugin.process(writer, reader, context);
+            break;
+          }
           authPlugin = AuthenticationPluginLoader.get(authSwitchPacket.getPlugin(), conf);
           if (authPlugin.requireSsl()
               && !context.hasClientCapability(SSL)
@@ -402,6 +429,11 @@ public class StandardClient implements Client, AutoCloseable {
           break authentication_loop;
 
         default:
+          if (authPlugin instanceof DummyFallbackPlugin) {
+            // data of the plugin the driver does not know
+            buf = authPlugin.process(writer, reader, context);
+            break;
+          }
           throw context
               .getExceptionFactory()
               .create(

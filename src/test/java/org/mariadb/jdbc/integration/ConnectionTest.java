@@ -826,6 +826,65 @@ public class ConnectionTest extends Common {
     stmt.execute("drop user verificationEd25519AuthPlugin" + getHostSuffix());
   }
 
+  /**
+   * parsec is a plugin this driver does not know: an account having another authentication method
+   * still connects, the server requesting that method after the empty answer to parsec.
+   */
+  @Test
+  public void unknownAuthPlugin() throws Throwable {
+    Assumptions.assumeTrue(
+        !"maxscale".equals(System.getenv("srv"))
+            && !"skysql".equals(System.getenv("srv"))
+            && !"skysql-ha".equals(System.getenv("srv"))
+            && isMariaDBServer()
+            && minVersion(11, 6, 1));
+    Statement stmt = sharedConn.createStatement();
+
+    try {
+      stmt.execute("INSTALL SONAME 'auth_parsec'");
+    } catch (SQLException sqle) {
+      // part of the server since 13.3, where there is no library to install
+      ResultSet rs =
+          stmt.executeQuery(
+              "SELECT 1 FROM information_schema.PLUGINS WHERE PLUGIN_NAME = 'parsec' AND"
+                  + " PLUGIN_STATUS = 'ACTIVE'");
+      Assumptions.assumeTrue(rs.next(), "server doesn't have parsec plugin, cancelling test");
+    }
+    String[] users = {"unknownAuthPluginFirst", "unknownAuthPluginLast", "unknownAuthPluginOnly"};
+    String[] authentications = {
+      "VIA parsec USING PASSWORD('MySup8%rPassw@ord') OR mysql_native_password USING"
+          + " PASSWORD('MySup8%rPassw@ord')",
+      "VIA mysql_native_password USING PASSWORD('MySup8%rPassw@ord') OR parsec USING"
+          + " PASSWORD('MySup8%rPassw@ord')",
+      "VIA parsec USING PASSWORD('MySup8%rPassw@ord')"
+    };
+    for (int i = 0; i < users.length; i++) {
+      stmt.execute("DROP USER IF EXISTS " + users[i] + getHostSuffix());
+      stmt.execute(
+          "CREATE USER " + users[i] + getHostSuffix() + " IDENTIFIED " + authentications[i]);
+      stmt.execute(
+          "GRANT SELECT on " + sharedConn.getCatalog() + ".* to " + users[i] + getHostSuffix());
+    }
+    try {
+      for (String user : new String[] {"unknownAuthPluginFirst", "unknownAuthPluginLast"}) {
+        try (Connection connection = createCon("user=" + user + "&password=MySup8%rPassw@ord")) {
+          // must have succeeded
+          connection.getCatalog();
+        }
+      }
+      // no other authentication method: the error still names the plugin that is not known
+      Common.assertThrowsContains(
+          SQLException.class,
+          () -> createCon("user=unknownAuthPluginOnly&password=MySup8%rPassw@ord"),
+          "Client does not support authentication protocol requested by server. plugin type was ="
+              + " 'parsec'");
+    } finally {
+      for (String user : users) {
+        stmt.execute("DROP USER IF EXISTS " + user + getHostSuffix());
+      }
+    }
+  }
+
   @Test
   public void pamAuthPlugin() throws Throwable {
     // https://mariadb.com/kb/en/authentication-plugin-pam/
