@@ -60,6 +60,19 @@ public class Ed25519PasswordPlugin implements AuthenticationPlugin {
     return in.readReusablePacket();
   }
 
+  /**
+   * Answer in the handshake response, when the server proposes ed25519 in its initial handshake.
+   *
+   * @param context connection context
+   * @return signature of the server nonce
+   */
+  @Override
+  public byte[] handshakeResponse(Context context) {
+    // a seed of another length is not an ed25519 nonce, but the data of another plugin
+    if (seed.length != 32) return null;
+    return ed25519SignWithPassword(authenticationData == null ? "" : authenticationData, seed);
+  }
+
   public boolean isMitMProof() {
     return true;
   }
