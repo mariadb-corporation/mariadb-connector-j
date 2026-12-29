@@ -736,7 +736,7 @@ public class StandardClient implements Client, AutoCloseable {
           }
 
           if (context.getRedirectUrl() != null
-              && ((conf.permitRedirect() == null && redirectByDefault()) || conf.permitRedirect()))
+              && ((conf.permitRedirect() == null && redirectByDefault()) || Boolean.TRUE.equals(conf.permitRedirect())))
             redirect(context.getRedirectUrl());
 
           break authentication_loop;
@@ -795,13 +795,20 @@ public class StandardClient implements Client, AutoCloseable {
 
   /** Without permitRedirect, redirection is followed only on a fully verified TLS connection. */
   private boolean redirectByDefault() {
-    return conf.sslMode() == SslMode.VERIFY_FULL
-        || (conf.sslMode() == SslMode.ALLOW && context.hasClientCapability(SSL));
+    if (unixSocketTransport) {   
+      return true; 
+    } 
+    if (!(socket instanceof SSLSocket)) {
+      return false;
+    } 
+    SslMode sslMode = determineSslMode(conf);
+    return sslMode == SslMode.VERIFY_FULL
+        || (sslMode == SslMode.ALLOW && context.hasClientCapability(SSL));
   }
 
   public void redirect(String redirectUrl) {
     if (redirectUrl != null
-        && ((conf.permitRedirect() == null && redirectByDefault()) || conf.permitRedirect())) {
+        && ((conf.permitRedirect() == null && redirectByDefault()) || Boolean.TRUE.equals(conf.permitRedirect()))) {
       // redirect only if not in a transaction
       if ((this.context.getServerStatus() & ServerStatus.IN_TRANSACTION) == 0) {
         this.context.setRedirectUrl(null);
