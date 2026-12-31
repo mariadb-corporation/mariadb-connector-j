@@ -42,12 +42,17 @@ public class MultiPrimaryReplicaClient extends MultiPrimaryClient {
    * @param lock thread locker
    * @throws SQLException if any error occurs
    */
-  @SuppressWarnings({"this-escape"})
   public MultiPrimaryReplicaClient(Configuration conf, ClosableLock lock) throws SQLException {
+    // read before connecting, so that an invalid value does not leave a connection open
+    this(conf, lock, longOption(conf, "waitReconnectTimeout", 30_000));
+  }
+
+  @SuppressWarnings({"this-escape"})
+  private MultiPrimaryReplicaClient(Configuration conf, ClosableLock lock, long waitTimeout)
+      throws SQLException {
     super(conf, lock);
+    this.waitTimeout = waitTimeout;
     primaryClient = currentClient;
-    waitTimeout =
-        Long.parseLong(conf.nonMappedOptions().getProperty("waitReconnectTimeout", "30000"));
     try {
       replicaClient = connectHost(true, false);
     } catch (SQLException e) {
