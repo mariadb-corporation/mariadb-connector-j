@@ -66,9 +66,31 @@ public class MultiPrimaryClient implements Client {
   public MultiPrimaryClient(Configuration conf, ClosableLock lock) throws SQLException {
     this.conf = conf;
     this.lock = lock;
-    deniedListTimeout =
-        Long.parseLong(conf.nonMappedOptions().getProperty("deniedListTimeout", "60000"));
+    deniedListTimeout = longOption(conf, "deniedListTimeout", 60_000);
     currentClient = connectHost(false, false);
+  }
+
+  /**
+   * Read a numeric option that is not part of Configuration.
+   *
+   * @param conf configuration
+   * @param name option name
+   * @param defaultValue value if the option is not set
+   * @return option value
+   * @throws SQLException if the value is not a number
+   */
+  protected static long longOption(Configuration conf, String name, long defaultValue)
+      throws SQLException {
+    String value = conf.nonMappedOptions().getProperty(name);
+    if (value == null) return defaultValue;
+    try {
+      return Long.parseLong(value);
+    } catch (NumberFormatException e) {
+      throw new SQLException(
+          String.format(
+              "error parsing url: Optional parameter %s must be Integer, was '%s'", name, value),
+          e);
+    }
   }
 
   /**
