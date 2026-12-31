@@ -44,7 +44,7 @@ public class UuidCodec implements Codec<UUID> {
       final Calendar cal,
       final Context context)
       throws SQLDataException {
-    return UUID.fromString(column.decodeStringText(buf, length, cal, context));
+    return parseUuid(column.decodeStringText(buf, length, cal, context));
   }
 
   public UUID decodeBinary(
@@ -54,7 +54,15 @@ public class UuidCodec implements Codec<UUID> {
       final Calendar cal,
       final Context context)
       throws SQLDataException {
-    return UUID.fromString(column.decodeStringBinary(buf, length, cal, context));
+    return parseUuid(column.decodeStringBinary(buf, length, cal, context));
+  }
+
+  private static UUID parseUuid(String value) throws SQLDataException {
+    try {
+      return UUID.fromString(value);
+    } catch (IllegalArgumentException e) {
+      throw new SQLDataException(String.format("value '%s' cannot be decoded as UUID", value), e);
+    }
   }
 
   public void encodeText(Writer encoder, Context context, UUID value, Calendar cal, Long maxLen)
