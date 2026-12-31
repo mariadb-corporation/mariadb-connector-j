@@ -197,6 +197,29 @@ public class UuidCodecTest extends CommonCodecTest {
   }
 
   @Test
+  public void getUuidFromInvalidString() throws SQLException {
+    getUuidFromInvalidString(sharedConn);
+    getUuidFromInvalidString(sharedConnBinary);
+  }
+
+  private void getUuidFromInvalidString(Connection con) throws SQLException {
+    try (PreparedStatement prep =
+        con.prepareStatement(
+            "SELECT 'abc', '123e4567-e89b-12d3-a456-426655440000', '' FROM DUAL WHERE 1 > ?")) {
+      prep.setInt(1, 0);
+      ResultSet rs = prep.executeQuery();
+      assertTrue(rs.next());
+      SQLDataException e =
+          assertThrows(SQLDataException.class, () -> rs.getObject(1, UUID.class));
+      assertEquals("value 'abc' cannot be decoded as UUID", e.getMessage());
+      assertEquals(
+          UUID.fromString("123e4567-e89b-12d3-a456-426655440000"), rs.getObject(2, UUID.class));
+      assertThrows(SQLDataException.class, () -> rs.getObject(3, UUID.class));
+      assertEquals("abc", rs.getString(1));
+    }
+  }
+
+  @Test
   public void getInt() throws SQLException {
     getInt(get());
   }
