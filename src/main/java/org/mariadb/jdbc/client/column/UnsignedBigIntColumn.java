@@ -17,6 +17,7 @@ import org.mariadb.jdbc.client.DataType;
 import org.mariadb.jdbc.client.ReadableByteBuf;
 import org.mariadb.jdbc.client.util.MutableInt;
 import org.mariadb.jdbc.message.server.ColumnDefinitionPacket;
+import org.mariadb.jdbc.plugin.codec.BigIntegerCodec;
 
 /** Column metadata definition */
 public class UnsignedBigIntColumn extends ColumnDefinitionPacket implements ColumnDecoder {
@@ -87,7 +88,7 @@ public class UnsignedBigIntColumn extends ColumnDefinitionPacket implements Colu
   public Object getDefaultText(
       final ReadableByteBuf buf, final MutableInt length, final Context context)
       throws SQLDataException {
-    return new BigInteger(buf.readAscii(length.get()));
+    return BigIntegerCodec.parseBigInteger(buf.readAscii(length.get()));
   }
 
   @Override
@@ -213,7 +214,7 @@ public class UnsignedBigIntColumn extends ColumnDefinitionPacket implements Colu
   public long decodeLongText(final ReadableByteBuf buf, final MutableInt length)
       throws SQLDataException {
     if (length.get() < 10) return buf.atoull(length.get());
-    BigInteger val = new BigInteger(buf.readAscii(length.get()));
+    BigInteger val = BigIntegerCodec.parseBigInteger(buf.readAscii(length.get()));
     try {
       return val.longValueExact();
     } catch (ArithmeticException ae) {

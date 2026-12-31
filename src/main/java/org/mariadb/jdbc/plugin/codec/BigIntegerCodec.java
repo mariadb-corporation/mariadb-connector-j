@@ -133,7 +133,7 @@ public class BigIntegerCodec implements Codec<BigInteger> {
       case INTEGER:
       case BIGINT:
       case YEAR:
-        return new BigInteger(buf.readAscii(length.get()));
+        return parseBigInteger(buf.readAscii(length.get()));
 
       default:
         buf.skip(length.get());
